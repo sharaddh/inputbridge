@@ -197,11 +197,14 @@ class InputAccessibilityService : AccessibilityService() {
     fun handleKey(payload: JSONObject) {
         if (payload.optString("action") != "down") return
         wakeScreen()
+        val vk = payload.optInt("vk", -1)
+        val alt = payload.optBoolean("alt", false)
         mainHandler.post {
-            when (payload.optInt("vk", -1)) {
-                3 -> performGlobalAction(GLOBAL_ACTION_HOME)
-                4, 27 -> performGlobalAction(GLOBAL_ACTION_BACK)
-                187 -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            when {
+                alt && vk == 9 -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                vk == 3 -> performGlobalAction(GLOBAL_ACTION_HOME)
+                vk == 4 || vk == 27 -> performGlobalAction(GLOBAL_ACTION_BACK)
+                vk == 187 -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             }
         }
     }
