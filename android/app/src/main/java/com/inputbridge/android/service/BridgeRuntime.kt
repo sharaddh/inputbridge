@@ -173,7 +173,7 @@ object BridgeRuntime {
         caps.put("mouseButtons", false)
         caps.put("scroll", InputAccessibilityService.instance != null)
         caps.put("text", BridgeIme.instance != null)
-        caps.put("keyEvents", false)
+        caps.put("keyEvents", InputAccessibilityService.instance != null)
         caps.put("pointerRateHz", SettingsStore.pointerRateHz)
         caps.put("scrollDirection", SettingsStore.scrollDirection)
         caps.put("scrollSensitivity", SettingsStore.scrollSensitivity)
