@@ -43,6 +43,7 @@ class InputAccessibilityService : AccessibilityService() {
     private var hasPendingMove = false
     private var frameScheduled = false
     private var pendingWheel = 0
+    private var pendingWheelHorizontal = false
     private var wheelScheduled = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val choreographer = Choreographer.getInstance()
@@ -78,22 +79,29 @@ class InputAccessibilityService : AccessibilityService() {
     }
 
     private val wheelRunnable = Runnable {
+        var delta = 0
+        var horizontal = false
         synchronized(this) {
             wheelScheduled = false
-        }
-        val delta = synchronized(this) {
-            val value = pendingWheel
+            delta = pendingWheel
+            horizontal = pendingWheelHorizontal
             pendingWheel = 0
-            value
+            pendingWheelHorizontal = false
         }
         if (delta == 0) return@Runnable
         val direction = SettingsStore.scrollDirection
         val sensitivity = SettingsStore.scrollSensitivity
         val distance = (min(abs(delta), 3) * 0.16f * sensitivity).coerceIn(0.06f, 0.42f)
-        val upward = if (direction >= 0) delta > 0 else delta < 0
         val from = latestPoint()
-        val toY = (from.second + if (upward) distance else -distance).coerceIn(0f, 1f)
-        dispatchSwipe(from.first, from.second, from.first, toY, 130)
+        if (horizontal) {
+            val toRight = if (direction >= 0) delta > 0 else delta < 0
+            val toX = (from.first + if (toRight) distance else -distance).coerceIn(0f, 1f)
+            dispatchSwipe(from.first, from.second, toX, from.second, 130)
+        } else {
+            val upward = if (direction >= 0) delta > 0 else delta < 0
+            val toY = (from.second + if (upward) distance else -distance).coerceIn(0f, 1f)
+            dispatchSwipe(from.first, from.second, from.first, toY, 130)
+        }
     }
 
     override fun onCreate() {
@@ -182,7 +190,7 @@ class InputAccessibilityService : AccessibilityService() {
                     "back" -> globalAction(GLOBAL_ACTION_BACK)
                 }
             }
-            "wheel" -> queueWheel(payload.optInt("delta", 0))
+            "wheel" -> queueWheel(payload.optInt("delta", 0), payload.optBoolean("shift", false))
         }
     }
 
@@ -268,10 +276,11 @@ class InputAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun queueWheel(delta: Int) {
+    private fun queueWheel(delta: Int, horizontal: Boolean) {
         if (delta == 0) return
         synchronized(this) {
-            pendingWheel = (pendingWheel + delta).coerceIn(-3, 3)
+            pendingWheel = (pendingWheel + delta.coerceIn(-3, 3)).coerceIn(-3, 3)
+            pendingWheelHorizontal = horizontal
             if (!wheelScheduled) {
                 wheelScheduled = true
                 mainHandler.post(wheelRunnable)
