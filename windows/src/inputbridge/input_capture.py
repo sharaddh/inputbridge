@@ -395,6 +395,9 @@ class InputCapture:
                         "flags": flags,
                         "char": char,
                         "repeat": bool(flags & 0x8000) and down,
+                        "shift": shift,
+                        "ctrl": ctrl,
+                        "alt": alt,
                     }
                 )
                 return 1
