@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Choreographer
 import android.view.Gravity
@@ -47,6 +48,10 @@ class InputAccessibilityService : AccessibilityService() {
     private val choreographer = Choreographer.getInstance()
     private lateinit var mapper: CoordinateMapper
     private val metrics = PointerMetrics()
+    private val wakeLock by lazy(LazyThreadSafetyMode.NONE) {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "InputBridge:InputWake")
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
