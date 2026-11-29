@@ -137,6 +137,7 @@ class InputAccessibilityService : AccessibilityService() {
     }
 
     fun handle(payload: JSONObject) {
+        wakeScreen()
         when (payload.optString("action", "")) {
             "release_all" -> {
                 pendingButton = ""
@@ -187,12 +188,23 @@ class InputAccessibilityService : AccessibilityService() {
 
     fun handleKey(payload: JSONObject) {
         if (payload.optString("action") != "down") return
+        wakeScreen()
         mainHandler.post {
             when (payload.optInt("vk", -1)) {
                 3 -> performGlobalAction(GLOBAL_ACTION_HOME)
                 4, 27 -> performGlobalAction(GLOBAL_ACTION_BACK)
                 187 -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             }
+        }
+    }
+
+    private fun wakeScreen() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        if (pm.isInteractive) return
+        runCatching {
+            @Suppress("DEPRECATION")
+            val wl = wakeLock
+            if (!wl.isHeld) wl.acquire(2500L)
         }
     }
 
