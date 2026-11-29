@@ -437,7 +437,19 @@ class InputCapture:
                     )
                 elif wParam == WM_MOUSEWHEEL:
                     delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
-                    self._enqueue({"kind": "pointer", "action": "wheel", "delta": delta})
+                    shift = bool(user32.GetKeyState(VK_SHIFT) & 0x8000)
+                    ctrl = bool(user32.GetKeyState(VK_CONTROL) & 0x8000)
+                    alt = bool(user32.GetKeyState(VK_MENU) & 0x8000)
+                    self._enqueue(
+                        {
+                            "kind": "pointer",
+                            "action": "wheel",
+                            "delta": delta,
+                            "shift": shift,
+                            "ctrl": ctrl,
+                            "alt": alt,
+                        }
+                    )
                 if suppress:
                     return 1
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
