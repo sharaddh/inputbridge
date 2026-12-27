@@ -15,8 +15,8 @@ object Protocol {
     const val LEGACY_VERSION = 1
     const val DEFAULT_PORT = 27123
     const val MAX_MESSAGE_BYTES = 64 * 1024
-    const val HEARTBEAT_INTERVAL_MS = 2000L
-    const val HEARTBEAT_TIMEOUT_MS = 15000L
+    const val HEARTBEAT_INTERVAL_MS = 1000L
+    const val HEARTBEAT_TIMEOUT_MS = 5000L
     private const val MAX_CLOCK_SKEW_MS = 30_000L
     private const val AEAD_NAME = "AES-256-GCM"
     private const val IV_BYTES = 12
@@ -26,14 +26,17 @@ object Protocol {
 
     private val random = SecureRandom()
 
-    fun pairingToken(code: String): ByteArray =
-        sha256("inputbridge-pair:${code.trim()}".toByteArray(Charsets.UTF_8))
+    private val validType = Regex("[a-z_]{1,32}")
+    private val validSession = Regex("[a-f0-9]{32}")
 
-    fun newSessionId(): String = hex(randomBytes(16))
+    fun enrolledCredential(secret: ByteArray, challenge: String): ByteArray {
+        require(secret.size == 16 && validSession.matches(challenge))
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(secret, "HmacSHA256"))
+        return mac.doFinal(("InputBridge enrollment v3\u0000" + challenge).toByteArray(Charsets.UTF_8))
+    }
 
-    fun newPairingSecret(): String = hex(randomBytes(32))
-
-    fun randomBytes(count: Int): ByteArray = ByteArray(count).also { random.nextBytes(it) }
+    private fun randomBytes(count: Int): ByteArray = ByteArray(count).also { random.nextBytes(it) }
 
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
@@ -86,7 +89,8 @@ object Protocol {
         seq: Int,
         token: ByteArray? = null,
     ): JSONObject {
-        val plain = token == null || UNSIGNED_TYPES.contains(type) || PAIRING_TYPES.contains(type)
+        val plain = type in UNSIGNED_TYPES || type in PAIRING_TYPES
+        require(type in UNSIGNED_TYPES || token != null)
         val obj = JSONObject()
             .put("v", if (plain) LEGACY_VERSION else VERSION)
             .put("type", type)
@@ -101,8 +105,8 @@ object Protocol {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(deriveKey(token!!), "AES"), GCMParameterSpec(TAG_BITS, iv))
         cipher.updateAAD(canonical(meta).toByteArray(Charsets.UTF_8))
-        val ct = cipher.doFinal(canonical(payload).toByteArray(Charsets.UTF_8))
-        return JSONObject(canonical(meta))
+        val ct = cipher.doFinal(payload.toString().toByteArray(Charsets.UTF_8))
+        return meta
             .put("iv", b64e(iv))
             .put("ct", b64e(ct))
     }
@@ -119,20 +123,28 @@ object Protocol {
     }
 
     fun encodeLine(obj: JSONObject): String {
-        val text = canonical(obj)
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_MESSAGE_BYTES) { "message too large" }
+        val text = obj.toString()
+        require(text.toByteArray(Charsets.UTF_8).size < MAX_MESSAGE_BYTES) { "message too large" }
         return text + "\n"
     }
 
     fun decodeLine(line: String, token: ByteArray? = null): JSONObject {
         require(line.toByteArray(Charsets.UTF_8).size <= MAX_MESSAGE_BYTES) { "message too large" }
         val obj = JSONObject(line)
-        if (obj.optInt("v") == LEGACY_VERSION) return validate(obj)
-        require(obj.optInt("v") == VERSION) { "unsupported protocol version" }
+        val type = obj.opt("type") as? String ?: error("Missing type")
+        require(validType.matches(type))
+        require(validSession.matches(obj.optString("sessionId")))
+        require(obj.opt("seq") is Int && obj.getInt("seq") > 0)
+        require(obj.opt("ts") is Long && obj.getLong("ts") > 0)
+        if (obj.opt("v") == LEGACY_VERSION) {
+            require(type in PAIRING_TYPES || type in UNSIGNED_TYPES)
+            return validate(obj)
+        }
+        require(obj.opt("v") == VERSION && type !in PAIRING_TYPES && type !in UNSIGNED_TYPES)
+
         require(token != null) { "encrypted message without key" }
         require(obj.optString("enc") == AEAD_NAME) { "unsupported cipher" }
         val meta = metadata(obj, encrypted = true)
-        validate(JSONObject(canonical(meta)).put("payload", JSONObject()))
         val iv = b64d(obj.optString("iv", ""))
         val ct = b64d(obj.optString("ct", ""))
         require(iv.size == IV_BYTES) { "invalid iv" }
@@ -140,15 +152,7 @@ object Protocol {
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(deriveKey(token), "AES"), GCMParameterSpec(TAG_BITS, iv))
         cipher.updateAAD(canonical(meta).toByteArray(Charsets.UTF_8))
         val payload = JSONObject(String(cipher.doFinal(ct), Charsets.UTF_8))
-        return validate(
-            JSONObject()
-                .put("v", VERSION)
-                .put("type", meta.optString("type"))
-                .put("sessionId", meta.optString("sessionId"))
-                .put("seq", meta.optInt("seq"))
-                .put("ts", meta.optLong("ts"))
-                .put("payload", payload)
-        )
+        return meta.put("payload", payload)
     }
 
     private fun validate(obj: JSONObject): JSONObject {
@@ -167,12 +171,13 @@ object Protocol {
         minSeq: Int = 1,
     ): Boolean {
         val type = obj.optString("type")
-        if (UNSIGNED_TYPES.contains(type)) return true
+        if (UNSIGNED_TYPES.contains(type)) return false
         if (token == null) return false
         if (expectedSession != null && obj.optString("sessionId") != expectedSession) return false
         if (obj.optInt("seq") < minSeq) return false
         if (kotlin.math.abs(System.currentTimeMillis() - obj.optLong("ts")) > MAX_CLOCK_SKEW_MS) return false
         if (obj.optInt("v") == VERSION) return true
+        if (obj.optInt("v") != LEGACY_VERSION || type !in PAIRING_TYPES) return false
         val supplied = obj.optString("sig", "")
         if (supplied.isEmpty()) return false
         val clone = JSONObject(canonical(obj))

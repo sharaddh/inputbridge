@@ -1,296 +1,254 @@
 package com.inputbridge.android.net
 
-import android.os.Build
 import com.inputbridge.android.protocol.Protocol
-import com.inputbridge.android.service.BridgeRuntime
-import com.inputbridge.android.service.InputAccessibilityService
+import com.inputbridge.android.qr.QrConfig
+import com.inputbridge.android.qr.QrPayload
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.util.UUID
+import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLHandshakeException
 
-class BridgeClient(
-    private val host: String,
-    private val port: Int = Protocol.DEFAULT_PORT,
-    tokenHex: String,
-    private val deviceId: String = UUID.randomUUID().toString(),
-    private val onStatus: (String) -> Unit,
-    private val onState: (BridgeRuntime.LinkState, String) -> Unit,
-    private val onPaired: (String) -> Unit,
-    private val onInput: (JSONObject) -> Unit,
-) {
-    private val running = AtomicBoolean(false)
-    private var thread: Thread? = null
-    private var socket: Socket? = null
-    private var writer: OutputStreamWriter? = null
-    private val writeLock = Any()
-    private var token: ByteArray? = tokenHex.toToken()
-    private var paired = false
-    private var sessionId: String = ""
-    private var seq: Int = 0
-    private val tracker = Protocol.SequenceTracker()
-    private var eventsThisSecond = 0
-    private var rateWindowStart = System.currentTimeMillis()
-    private var lastRateStatus = 0L
-    private var lastCapsSignature: String? = null
+/**
+ * One worker owns the socket and protocol state. A new TCP connection always
+ * starts in local mode, even when reconnecting to a previously paired laptop.
+ */
+class BridgeClient(private var config: QrConfig, private val events: Events) {
+    interface Events {
+        fun connecting(message: String)
+        fun paired(config: QrConfig, name: String, newlyEnrolled: Boolean)
+        fun stopped(message: String)
+        fun capabilities(): JSONObject
+        fun route(request: Route, preferences: JSONObject?): Boolean
+        fun input(payload: JSONObject, deadlineNs: Long)
+    }
 
-    val isRunning: Boolean get() = running.get()
+    private val running = AtomicBoolean()
+    @Volatile private var worker: Thread? = null
+    @Volatile private var socket: Socket? = null
+    @Volatile private var deadline = Long.MAX_VALUE
+    private var retryDelay = 500L
+
+    val isRunning get() = running.get()
 
     fun start() {
-        if (running.get()) return
-        running.set(true)
-        thread = Thread({ runClient() }, "bridge-client").also { it.isDaemon = true; it.start() }
+        if (!running.compareAndSet(false, true)) return
+        worker = Thread(::runClient, "bridge-client").apply { isDaemon = true; start() }
     }
 
     fun stop() {
         running.set(false)
-        try {
-            socket?.close()
-        } catch (_: Exception) {
-        }
-        socket = null
-        writer = null
-        thread?.interrupt()
-        thread = null
-        paired = false
-        lastCapsSignature = null
-        BridgeRuntime.setMouseRouting(false)
-        onInput(JSONObject().put("kind", "release_all"))
-        onState(BridgeRuntime.LinkState.STOPPED, "")
+        runCatching { socket?.close() }
+        worker?.interrupt()
     }
+
+    private fun now() = System.nanoTime() / 1_000_000L
 
     private fun runClient() {
-        var retryDelay = 500L
-        while (running.get()) {
-            runConnection()
-            if (!running.get()) break
-            onState(BridgeRuntime.LinkState.CONNECTING, host)
-            onStatus("Reconnecting in ${retryDelay / 1000}.${(retryDelay % 1000) / 100}s")
+        var finalMessage = "Disconnected"
+        // Closing the transport also interrupts a blocked TLS write, which
+        // Java's socket read timeout alone cannot do.
+        val watchdog = Thread({
             try {
-                Thread.sleep(retryDelay)
-            } catch (_: InterruptedException) {
-                if (running.get()) Thread.currentThread().interrupt()
-                break
-            }
-            retryDelay = (retryDelay * 2).coerceAtMost(5000L)
-        }
-    }
-
-    private fun runConnection() {
-        try {
-            val s = Socket()
-            socket = s
-            s.use {
-                s.connect(InetSocketAddress(host, port), 1500)
-                s.soTimeout = 250
-                writer = OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8)
-                val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                onState(BridgeRuntime.LinkState.CONNECTING, host)
-                sendPairRequest()
-                var lastRx = System.currentTimeMillis()
-                var lastTx = System.currentTimeMillis()
                 while (running.get()) {
-                    val line = try {
-                        reader.readLine()
-                    } catch (_: SocketTimeoutException) {
-                        null
-                    }
-                    if (line == null) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastRx > Protocol.HEARTBEAT_TIMEOUT_MS) {
-                            onStatus("Heartbeat timeout; reconnecting")
-                            break
-                        }
-                        val current = token
-                        if (paired && current != null && now - lastTx >= Protocol.HEARTBEAT_INTERVAL_MS) {
-                            send("heartbeat", JSONObject(), current)
-                            sendCapabilitiesIfChanged(current)
-                            lastTx = now
-                        }
-                        continue
-                    }
-                    val now = System.currentTimeMillis()
-                    lastRx = now
-                    try {
-                        processLine(line)
-                    } catch (e: Exception) {
-                        onStatus("Bad message: ${e.message}")
-                    }
-                    val current = token
-                    if (paired && current != null && now - lastTx >= Protocol.HEARTBEAT_INTERVAL_MS) {
-                        send("heartbeat", JSONObject(), current)
-                        sendCapabilitiesIfChanged(current)
-                        lastTx = now
-                    }
+                    Thread.sleep(250)
+                    val current = socket
+                    if (now() > deadline) runCatching { current?.close() }
                 }
+            } catch (_: InterruptedException) {
+                // Worker exited.
             }
-        } catch (e: Exception) {
-            onStatus("Connection error: ${e.message}; reconnecting")
+        }, "bridge-link-watchdog").apply { isDaemon = true; start() }
+        try {
+            events.connecting("Connecting to laptop…")
+            while (running.get()) {
+                try {
+                    connect()
+                } catch (error: SSLHandshakeException) {
+                    // A Wi-Fi change can interrupt the handshake, too. Never
+                    // retry a certificate failure or relax the pinned identity.
+                    if (generateSequence<Throwable>(error) { it.cause }.take(8).any { it is CertificateException }) {
+                        finalMessage = "Could not verify the laptop. Check the clock and scan a new QR."
+                        break
+                    }
+                } catch (e: PairingRejected) {
+                    finalMessage = e.reason
+                    break
+                } catch (_: SecurityException) {
+                    finalMessage = "Allow local network access and reconnect."
+                    break
+                } catch (_: IOException) {
+                    // A temporary link failure can be retried with the same credentials.
+                } catch (_: Exception) {
+                    finalMessage = "Invalid session. Update both apps and scan a new QR."
+                    break
+                } finally {
+                    deadline = Long.MAX_VALUE
+                    socket = null
+                    events.route(Route(), null)
+                }
+                if (!running.get()) break
+                events.connecting("Reconnecting… Check Wi-Fi and that InputBridge is listening on the laptop.")
+                try {
+                    Thread.sleep(retryDelay)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                retryDelay = (retryDelay * 2).coerceAtMost(5000L)
+            }
         } finally {
-            paired = false
-            lastCapsSignature = null
-            BridgeRuntime.setMouseRouting(false)
-            socket = null
-            writer = null
-            onInput(JSONObject().put("kind", "release_all"))
-            if (!running.get()) onState(BridgeRuntime.LinkState.STOPPED, "")
+            running.set(false)
+            watchdog.interrupt()
+            events.stopped(finalMessage)
         }
     }
 
-    private fun sendPairRequest() {
-        val current = token ?: return
-        sessionId = Protocol.newSessionId()
-        seq = 0
-        tracker.reset(sessionId)
-        val payload = JSONObject()
-            .put("role", "android")
-            .put("deviceId", deviceId)
-            .put("deviceName", Build.MODEL)
-            .put("app", "InputBridge-android-qr")
-        send("pair_request", payload, current)
-        onStatus("QR pairing request sent")
-    }
-
-    private fun processLine(line: String) {
-        val obj = Protocol.decodeLine(line, token)
-        val type = obj.optString("type")
-        val payload = obj.optJSONObject("payload") ?: JSONObject()
-
-        if (type == "pair_approval") {
-            val current = token ?: return
-            if (!Protocol.verify(obj, current, sessionId, minSeq = 1)) {
-                onStatus("Pair approval rejected (bad signature)")
-                return
-            }
-            val received = payload.optString("token", "")
-            if (received.isNotEmpty()) {
-                val decoded = received.toToken()
-                if (decoded != null) token = decoded
-            }
-            sessionId = obj.optString("sessionId")
-            seq = 0
-            tracker.reset(sessionId)
-            paired = true
-            val remote = payload.optString("deviceName", "Windows laptop")
-            onPaired(tokenHexValue())
-            onState(BridgeRuntime.LinkState.PAIRED, remote)
-            onStatus("Paired with $remote")
-            sendCapabilities()
-            return
-        }
-
-        if (!paired) return
-        val current = token ?: return
-        if (!Protocol.verify(obj, current, minSeq = 1)) {
-            onStatus("Rejected message: bad signature")
-            return
-        }
-        if (!tracker.check(obj)) {
-            onStatus("Rejected replayed message")
-            return
-        }
-
-        when (type) {
-            "capabilities_request" -> sendCapabilities()
-            "input" -> {
-                if (!allowEvent(payload)) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastRateStatus >= 2000) {
-                        lastRateStatus = now
-                        onStatus("Input rate limit exceeded")
+    private fun connect() {
+        Socket().use { raw ->
+            socket = raw
+            if (!running.get()) return
+            deadline = now() + 6000L
+            raw.tcpNoDelay = true
+            raw.connect(InetSocketAddress(config.host, config.port), 2000)
+            raw.soTimeout = 4000
+            LaptopTrust(config.pin).connect(raw, config.host, config.port).use { tls ->
+                tls.soTimeout = 250
+                val reader = FrameReader(tls.getInputStream())
+                val output = tls.getOutputStream()
+                fun readHandshake(): JSONObject {
+                    while (running.get() && now() < deadline) {
+                        val line = reader.read() ?: continue
+                        return Protocol.decodeLine(line)
                     }
-                    return
+                    throw SocketTimeoutException()
                 }
-                onInput(payload)
-            }
-            "mode" -> {
-                val mouse = payload.optBoolean("mouse", false)
-                BridgeRuntime.setMouseRouting(mouse)
-                InputAccessibilityService.instance?.setCursorVisible(mouse)
-                if (!payload.optBoolean("silent", false)) {
-                    onStatus("Routing mode: ${payload.optString("mode")}, mouse=$mouse")
+
+                val hello = readHandshake()
+                require(hello.getString("type") == "hello" && hello.getInt("seq") == 1)
+                require(hello.getJSONObject("payload").getInt("protocol") == QrPayload.VERSION)
+                val session = hello.getString("sessionId")
+                val tracker = Protocol.SequenceTracker()
+                tracker.reset(session)
+                var seq = 0
+                fun send(type: String, payload: JSONObject = JSONObject()) {
+                    if (!running.get()) return
+                    val obj = Protocol.makeMessage(type, payload, session, ++seq, config.key)
+                    output.write(Protocol.encodeLine(obj).toByteArray(Charsets.UTF_8))
+                    output.flush()
+                }
+
+                send("pair_request", JSONObject().put("protocol", QrPayload.VERSION))
+                val approval = readHandshake()
+                if (approval.optString("type") == "error") {
+                    throw PairingRejected(
+                        if (approval.getJSONObject("payload").optString("code") == "clock") {
+                            "Set automatic time on both devices and reconnect."
+                        } else "Pairing expired or changed. Scan a new laptop QR.",
+                    )
+                }
+                require(approval.getString("type") == "pair_approval" && approval.getInt("seq") == 2)
+                require(Protocol.verify(approval, config.key, session) && tracker.check(approval))
+                val data = approval.getJSONObject("payload")
+                val enroll = !config.enrolled
+                require(data.opt("enroll") == enroll && data.optInt("protocol") == QrPayload.VERSION)
+                if (enroll) {
+                    config = QrConfig(config.host, config.port, config.pin, Protocol.enrolledCredential(config.key, session))
+                }
+                if (!running.get()) return
+                events.paired(config, "Laptop", enroll)
+                retryDelay = 500
+                deadline = now() + Protocol.HEARTBEAT_TIMEOUT_MS
+                var lastCapabilities = ""
+                var lastHeartbeat = now()
+                var remoteName = ""
+                var route = Route()
+                val timing = InputTiming()
+                var windowStart = now()
+                var count = 0
+                var lastMoveAck = 0L
+                fun capabilities(force: Boolean) {
+                    val caps = events.capabilities()
+                    val fingerprint = caps.toString()
+                    if (!force && lastCapabilities == fingerprint) return
+                    lastCapabilities = fingerprint
+                    send("capabilities", JSONObject().put("capabilities", caps))
+                }
+                capabilities(true)
+                while (running.get()) {
+                    val line = reader.read()
+                    val current = now()
+                    if (current > deadline) throw SocketTimeoutException()
+                    if (current - lastHeartbeat >= Protocol.HEARTBEAT_INTERVAL_MS) {
+                        send("heartbeat")
+                        capabilities(false)
+                        lastHeartbeat = current
+                    }
+                    if (line == null) continue
+                    val obj = Protocol.decodeLine(line, config.key)
+                    require(obj.getInt("v") == Protocol.VERSION && Protocol.verify(obj, config.key, session))
+                    require(tracker.check(obj))
+                    deadline = current + Protocol.HEARTBEAT_TIMEOUT_MS
+                    val type = obj.getString("type")
+                    val payload = obj.getJSONObject("payload")
+                    when (type) {
+                        "heartbeat" -> {
+                            val sent = payload.getLong("echoMonoNs")
+                            timing.observe(sent)
+                            send("heartbeat", JSONObject().put("echoMonoNs", sent))
+                        }
+                        "capabilities_request" -> {
+                            val name = payload.optString("deviceName").filterNot { it.isISOControl() }.take(48)
+                            if (remoteName != name && name.isNotBlank()) {
+                                remoteName = name
+                                events.paired(config, name, false)
+                            }
+                            capabilities(false)
+                        }
+                        "mode" -> {
+                            timing.observe(payload.getLong("tSendMonoNs"))
+                            val requested = Route.requested(payload)
+                            val accepted = events.route(requested, payload.optJSONObject("preferences"))
+                            route = if (accepted) requested else Route()
+                            send("ack", JSONObject().put("echoType", "mode")
+                                .put("routeId", requested.id).put("accepted", accepted))
+                        }
+                        "input" -> {
+                            if (current - windowStart >= 1000) {
+                                count = 0
+                                windowStart = current
+                            }
+                            require(++count <= 500 && route.permits(payload))
+                            val deadlineNs = timing.deadlineNs(payload)
+                            if (deadlineNs == null) {
+                                if (payload.getString("action") == "move") continue
+                                // A late press or release can click the wrong target.
+                                // Drop the whole route and require a fresh switch.
+                                throw SocketTimeoutException("Stale input")
+                            }
+                            events.input(payload, deadlineNs)
+                            if (payload.optString("action") != "move" || current - lastMoveAck >= 250) {
+                                lastMoveAck = current
+                                send("ack", JSONObject().put("echoType", "input")
+                                    .put("tInputMonoNs", payload.optLong("tSendMonoNs")))
+                            }
+                        }
+                        "release_all" -> {
+                            route = Route()
+                            events.route(route, null)
+                        }
+                        "disconnect" -> {
+                            running.set(false)
+                            return
+                        }
+                        else -> throw IllegalArgumentException("Unexpected message type")
+                    }
                 }
             }
-            "release_all" -> onInput(JSONObject().put("kind", "release_all"))
-            "disconnect" -> running.set(false)
-            "error" -> {
-                val message = payload.optString("message", "unknown")
-                if (message.contains("QR", true) || message.contains("token", true)) {
-                    onStatus("Laptop QR changed; rescan the new QR code")
-                } else {
-                    onStatus("Laptop error: $message")
-                }
-            }
-            "ack", "heartbeat" -> Unit
-            else -> onStatus("Unknown message: $type")
-        }
-        val isPointerMove = type == "input" && payload.optString("action") == "move"
-        if (type != "ack" && type != "heartbeat" && !isPointerMove) {
-            val ack = JSONObject().put("echoType", type)
-            val inputWall = payload.optLong("tSendWallMs", 0L)
-            if (inputWall != 0L) ack.put("tInputWallMs", inputWall)
-            val inputMono = payload.optLong("tSendMonoNs", 0L)
-            if (inputMono != 0L) ack.put("tInputMonoNs", inputMono)
-            send("ack", ack, current)
         }
     }
 
-    private fun sendCapabilities() {
-        val current = token ?: return
-        val caps = BridgeRuntime.capabilities()
-        lastCapsSignature = caps.toString()
-        send("capabilities", JSONObject().put("capabilities", caps), current)
-    }
-
-    private fun sendCapabilitiesIfChanged(current: ByteArray) {
-        val caps = BridgeRuntime.capabilities()
-        val signature = caps.toString()
-        if (signature == lastCapsSignature) return
-        lastCapsSignature = signature
-        send("capabilities", JSONObject().put("capabilities", caps), current)
-    }
-
-    private fun allowEvent(payload: JSONObject): Boolean {
-        if (payload.optString("action") == "move") return true
-        val now = System.currentTimeMillis()
-        if (now - rateWindowStart >= 1000) {
-            rateWindowStart = now
-            eventsThisSecond = 0
-        }
-        eventsThisSecond++
-        return eventsThisSecond <= 500
-    }
-
-    private fun nextSeq(): Int = synchronized(this) { ++seq }
-
-    private fun send(type: String, payload: JSONObject, token: ByteArray) {
-        synchronized(writeLock) {
-            try {
-                val msg = Protocol.makeMessage(type, payload, sessionId, nextSeq(), token)
-                writer?.write(Protocol.encodeLine(msg))
-                writer?.flush()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun tokenHexValue(): String = token?.joinToString("") { "%02x".format(it) } ?: ""
-
-    private fun String.toToken(): ByteArray? = try {
-        val bytes = fromHex()
-        bytes.takeIf { it.size == 16 || it.size == 32 }
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun String.fromHex(): ByteArray {
-        val clean = trim()
-        require(clean.length % 2 == 0) { "invalid token" }
-        return ByteArray(clean.length / 2) { clean.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-    }
+    private class PairingRejected(val reason: String) : Exception()
 }
