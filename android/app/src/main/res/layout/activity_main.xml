@@ -3,500 +3,150 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:clipToPadding="false"
     android:fillViewport="true"
-    android:overScrollMode="ifContentScrolls"
-    android:padding="16dp">
+    android:paddingHorizontal="16dp"
+    android:paddingVertical="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/app_name"
-                    android:textColor="@color/text_primary"
-                    android:textSize="24sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="@string/app_subtitle"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="14sp" />
-            </LinearLayout>
-
+        <LinearLayout style="@style/BridgeRow">
+            <ImageView
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_marginEnd="10dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_bridge"
+                app:tint="@color/primary" />
+            <TextView
+                style="@style/BridgeTitle"
+                android:text="@string/app_name"
+                android:textSize="22sp" />
             <ImageButton
                 android:id="@+id/btnSettings"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="@drawable/bg_button_secondary"
+                android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/settings"
-                android:src="@android:drawable/ic_menu_manage"
-                app:tint="@color/primary" />
+                android:src="@drawable/ic_settings"
+                app:tint="@color/text_primary" />
         </LinearLayout>
 
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="18dp"
-            app:cardElevation="2dp"
-            app:cardUseCompatPadding="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
+        <com.google.android.material.card.MaterialCardView style="@style/BridgeCard">
+            <LinearLayout style="@style/BridgeContent">
                 <TextView
                     android:id="@+id/tvState"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_status_idle"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:paddingTop="8dp"
-                    android:paddingBottom="8dp"
-                    android:text="@string/state_not_paired"
-                    android:textColor="@color/status_idle_text"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
+                    style="@style/BridgeBadge"
+                    android:accessibilityLiveRegion="polite"
+                    android:text="@string/state_not_connected" />
                 <TextView
                     android:id="@+id/tvDeviceName"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    style="@style/BridgeBody"
                     android:layout_marginTop="12dp"
-                    android:text="@string/app_name"
+                    android:text="@string/pair_laptop"
                     android:textColor="@color/text_primary"
-                    android:textSize="20sp"
+                    android:textSize="25sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvInputMode"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_status_paired"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:paddingTop="6dp"
-                    android:paddingBottom="6dp"
-                    android:text="@string/input_mode_touch_pointer"
-                    android:textColor="@color/status_paired_text"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvSessionHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text="@string/session_idle"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="14sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="18dp"
-            app:cardElevation="2dp"
-            app:cardUseCompatPadding="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/input_status"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
                 <TextView
                     android:id="@+id/tvMessage"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text="@string/log_empty"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:id="@+id/tvCaps"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/caps_unknown"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="@string/input_mode_hint"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <Button
-            android:id="@+id/btnDisconnect"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_button_primary"
-            android:backgroundTint="@null"
-            android:text="@string/disconnect"
-            android:textAllCaps="false"
-            android:textColor="@color/on_primary"
-            android:textSize="16sp"
-            android:textStyle="bold" />
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="18dp"
-            app:cardElevation="2dp"
-            app:cardUseCompatPadding="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/checklist_title"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/checklist_pair"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/tvCheckPair"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_status_idle"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingBottom="5dp"
-                        android:text="@string/check_needed"
-                        android:textColor="@color/status_idle_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/pair_explanation"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
+                    style="@style/BridgeBody"
+                    android:text="@string/pair_explanation" />
+                <Button
+                    android:id="@+id/btnReconnect"
+                    style="@style/BridgeAction"
+                    android:text="@string/reconnect"
+                    android:visibility="gone" />
+                <Button
+                    android:id="@+id/btnDisconnect"
+                    style="@style/BridgeDanger"
+                    android:text="@string/disconnect"
+                    android:visibility="gone" />
                 <Button
                     android:id="@+id/btnScan"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_button_secondary"
-                    android:backgroundTint="@null"
-                    android:text="@string/scan_qr"
-                    android:textAllCaps="false"
-                    android:textColor="@color/primary"
-                    android:textSize="15sp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/checklist_access"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/tvCheckAccess"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_status_idle"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingBottom="5dp"
-                        android:text="@string/check_needed"
-                        android:textColor="@color/status_idle_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
+                    style="@style/BridgeAction"
+                    android:text="@string/scan_qr" />
+                <Button
+                    android:id="@+id/btnRescan"
+                    style="@style/BridgeSecondary"
+                    android:text="@string/rescan"
+                    android:visibility="gone" />
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/access_explanation"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:id="@+id/tvSessionHint"
+                    style="@style/BridgeBody"
+                    android:gravity="center"
+                    android:text="@string/session_idle"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
+        <TextView
+            style="@style/BridgeBody"
+            android:layout_marginTop="22dp"
+            android:layout_marginStart="4dp"
+            android:text="@string/checklist_title"
+            android:textColor="@color/text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.card.MaterialCardView style="@style/BridgeCard">
+            <LinearLayout style="@style/BridgeContent">
+                <LinearLayout style="@style/BridgeRow">
+                    <TextView style="@style/BridgeTitle" android:text="@string/checklist_access" />
+                    <TextView android:id="@+id/tvCheckAccess" style="@style/BridgeBadge" />
+                </LinearLayout>
+                <TextView style="@style/BridgeBody" android:text="@string/access_explanation" />
                 <Button
                     android:id="@+id/btnAccess"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_button_secondary"
-                    android:backgroundTint="@null"
-                    android:text="@string/accessibility"
-                    android:textAllCaps="false"
-                    android:textColor="@color/primary"
-                    android:textSize="15sp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/checklist_keyboard"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/tvCheckIme"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_status_idle"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingBottom="5dp"
-                        android:text="@string/check_needed"
-                        android:textColor="@color/status_idle_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/keyboard_explanation"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
-                <Button
-                    android:id="@+id/btnIme"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_button_secondary"
-                    android:backgroundTint="@null"
-                    android:text="@string/keyboard"
-                    android:textAllCaps="false"
-                    android:textColor="@color/primary"
-                    android:textSize="15sp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/checklist_overlay"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:id="@+id/tvCheckOverlay"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_status_idle"
-                        android:paddingStart="10dp"
-                        android:paddingEnd="10dp"
-                        android:paddingTop="5dp"
-                        android:paddingBottom="5dp"
-                        android:text="@string/check_needed"
-                        android:textColor="@color/status_idle_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/overlay_explanation"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
+                    style="@style/BridgeSecondary"
+                    android:text="@string/accessibility" />
                 <Button
                     android:id="@+id/btnOverlay"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_button_secondary"
-                    android:backgroundTint="@null"
+                    style="@style/BridgeSecondary"
                     android:text="@string/draw_over"
-                    android:textAllCaps="false"
-                    android:textColor="@color/primary"
-                    android:textSize="15sp" />
+                    android:visibility="gone" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginVertical="18dp"
+                    android:background="@color/divider" />
+
+                <LinearLayout style="@style/BridgeRow">
+                    <TextView style="@style/BridgeTitle" android:text="@string/checklist_keyboard" />
+                    <TextView android:id="@+id/tvCheckIme" style="@style/BridgeBadge" />
+                </LinearLayout>
+                <TextView style="@style/BridgeBody" android:text="@string/keyboard_explanation" />
+                <Button android:id="@+id/btnIme" style="@style/BridgeSecondary" android:text="@string/keyboard" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="18dp"
-            app:cardElevation="2dp"
-            app:cardUseCompatPadding="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
+        <com.google.android.material.card.MaterialCardView style="@style/BridgeCard">
+            <LinearLayout style="@style/BridgeContent">
+                <LinearLayout style="@style/BridgeRow">
+                    <TextView style="@style/BridgeTitle" android:text="@string/cursor_appearance" />
+                    <com.inputbridge.android.CursorPreviewView
+                        android:id="@+id/cursorPreview"
+                        android:layout_width="108dp"
+                        android:layout_height="92dp"
+                        android:background="@drawable/bg_preview"
+                        android:contentDescription="@string/cursor_appearance" />
+                </LinearLayout>
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/cursor_appearance"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
-                <com.inputbridge.android.CursorPreviewView
-                    android:id="@+id/cursorPreview"
-                    android:layout_width="match_parent"
-                    android:layout_height="120dp"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_preview"
-                    android:contentDescription="@string/cursor_appearance" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/preview_hint"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
-
-                <Button
-                    android:id="@+id/btnCustomize"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_button_secondary"
-                    android:backgroundTint="@null"
-                    android:text="@string/customize_cursor"
-                    android:textAllCaps="false"
-                    android:textColor="@color/primary"
-                    android:textSize="15sp" />
+                    android:id="@+id/tvPreviewHint"
+                    style="@style/BridgeBody"
+                    android:text="@string/preview_hint" />
+                <Button android:id="@+id/btnCustomize" style="@style/BridgeSecondary" android:text="@string/customize_cursor" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="18dp"
-            app:cardElevation="2dp"
-            app:cardUseCompatPadding="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="18dp">
-
-                <Button
-                    android:id="@+id/btnDiagnostics"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:background="@drawable/bg_button_secondary"
-                    android:backgroundTint="@null"
-                    android:text="@string/help_diagnostics"
-                    android:textAllCaps="false"
-                    android:textColor="@color/primary"
-                    android:textSize="15sp" />
-
-                <Button
-                    android:id="@+id/btnRevoke"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_button_danger"
-                    android:backgroundTint="@null"
-                    android:text="@string/revoke"
-                    android:textAllCaps="false"
-                    android:textColor="@color/danger_text"
-                    android:textSize="15sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+        <Button android:id="@+id/btnDiagnostics" style="@style/BridgeSecondary" android:text="@string/help_diagnostics" />
+        <Button
+            android:id="@+id/btnRevoke"
+            style="@style/BridgeSecondary"
+            android:text="@string/revoke"
+            android:textColor="@color/danger_text"
+            android:visibility="gone" />
     </LinearLayout>
 </androidx.core.widget.NestedScrollView>
