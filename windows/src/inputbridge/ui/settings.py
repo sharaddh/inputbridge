@@ -1,21 +1,21 @@
 from __future__ import annotations
 
+import re
+import sys
 import tkinter as tk
 from tkinter import colorchooser, messagebox, ttk
 from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 from inputbridge.config import ACCENTS, DEFAULT_CONFIG, POINTER_RATES, PROFILES
-from inputbridge.ui.shortcuts import DEFAULTS as SHORTCUT_DEFAULTS
-from inputbridge.ui.shortcuts import normalize, validate as validate_shortcuts
-from inputbridge.ui.widgets import Card, ScrolledFrame, wrap_on_resize
+from inputbridge.hotkey import DEFAULTS as SHORTCUT_DEFAULTS
+from inputbridge.hotkey import normalize, validate as validate_shortcuts
+from inputbridge.ui.widgets import ScrolledFrame, wrap_on_resize
 
-MODE_CHOICES: Tuple[Tuple[str, str], ...] = (
-    ("Laptop", "LAPTOP"),
-    ("Phone: keyboard + pointer", "PHONE_BOTH"),
-    ("Phone: keyboard only", "PHONE_KEYBOARD"),
-    ("Phone: pointer only", "PHONE_MOUSE"),
+PHONE_MODE_CHOICES = (
+    ("Keyboard and mouse", "PHONE_BOTH"),
+    ("Keyboard only", "PHONE_KEYBOARD"),
+    ("Mouse only", "PHONE_MOUSE"),
 )
-PHONE_MODE_CHOICES = MODE_CHOICES[1:]
 
 PROFILE_PRESETS: Dict[str, Dict[str, Any]] = {
     "work": {"default_mode": "PHONE_BOTH", "pointer_rate_hz": "60", "scroll_sensitivity": 1.0, "theme": "system"},
@@ -23,17 +23,6 @@ PROFILE_PRESETS: Dict[str, Dict[str, Any]] = {
     "typing": {"default_mode": "PHONE_KEYBOARD", "pointer_rate_hz": "60", "scroll_sensitivity": 1.0, "theme": "system"},
     "navigation": {"default_mode": "PHONE_MOUSE", "pointer_rate_hz": "120", "scroll_sensitivity": 1.25, "theme": "light"},
 }
-
-DEVELOPER_NOTES = (
-    "Touch Pointer uses accessibility gestures. There is no native Android mouse "
-    "support, hover, drag, wheel or guaranteed right-click behavior.",
-    "Pointer rate, button mappings, cursor style and scroll preferences are stored "
-    "locally and applied when the input engine and phone companion support them.",
-    "Active system hotkeys are registered by the input engine as Shift+CapsLock and "
-    "Ctrl+Alt+F12. Changing the shortcut text below changes the displayed label only.",
-    "Transport uses HMAC-SHA256 for integrity and authentication, not encryption. "
-    "Use a trusted local network until an encrypted transport is available.",
-)
 
 
 class SettingsView(ttk.Frame):
@@ -50,7 +39,7 @@ class SettingsView(ttk.Frame):
         self._build_vars()
         self._build()
         self._ready = True
-        for key in ("default_mode", "pointer_rate_hz", "scroll_sensitivity"):
+        for key in ("default_mode", "pointer_rate_hz", "scroll_sensitivity", "theme"):
             self.vars[key].trace_add("write", self._mark_custom)
         self._update_shortcut_preview()
         self._update_sensitivity_label()
@@ -60,9 +49,8 @@ class SettingsView(ttk.Frame):
         specs: Dict[str, str] = {
             "device_name": "str",
             "phone_name": "str",
-            "paired_token": "str",
             "default_mode": "str",
-            "startup_mode": "str",
+            "override_phone": "bool",
             "auto_connect": "bool",
             "notifications": "bool",
             "start_minimized": "bool",
@@ -100,7 +88,6 @@ class SettingsView(ttk.Frame):
         s = self.theme.spacing
         host = ttk.Frame(self, style="TFrame")
         host.pack(fill=tk.BOTH, expand=True, padx=(s["lg"], s["lg"]), pady=(s["md"], 0))
-        ttk.Label(host, text="Settings", style="Title.TLabel").pack(anchor=tk.W, pady=(0, s["sm"]))
 
         notebook = ttk.Notebook(host)
         self.notebook = notebook
@@ -135,13 +122,6 @@ class SettingsView(ttk.Frame):
             wrap_on_resize(label, frame, inset=8)
         return frame
 
-    def _row(self, parent: Any, label: str, widget: Any) -> None:
-        s = self.theme.spacing
-        row = ttk.Frame(parent, style="TFrame")
-        row.pack(fill=tk.X, pady=(0, s["xs"]))
-        ttk.Label(row, text=label, style="TLabel").pack(side=tk.LEFT, padx=(0, s["md"]))
-        widget.pack(side=tk.LEFT, fill=tk.X)
-
     def _combo(self, parent: Any, label: str, key: str, choices: Sequence[Tuple[str, Any]], hint: str | None = None) -> ttk.Combobox:
         pairs = list(choices)
         labels = [item[0] for item in pairs]
@@ -167,11 +147,15 @@ class SettingsView(ttk.Frame):
         ttk.Checkbutton(parent, text=text, variable=self.vars[key], command=command).pack(anchor=tk.W, pady=(0, self.theme.spacing["xs"]))
 
     def _build_general(self, parent: Any) -> None:
-        s = self.theme.spacing
-        startup = self._section(parent, "Startup", "Startup and disconnect always return control to the laptop for safety.")
-        self._check(startup, "Start minimized to the system tray", "start_minimized")
-        self._check(startup, "Show switch notifications", "notifications")
-        self._combo(startup, "Startup mode", "startup_mode", MODE_CHOICES, "Choose where input starts after launch.")
+        startup = self._section(parent, "Startup", "Input stays on this computer until you explicitly switch.")
+        self._check(startup, "Listen for a phone at startup", "auto_connect")
+        if sys.platform == "win32":
+            self._check(startup, "Start in the tray when a phone is paired", "start_minimized")
+            self._check(startup, "Show switch notifications", "notifications")
+        else:
+            self._section(parent, "Linux controls",
+                          "Use the switch shortcut while this window is focused. Changing windows returns control. "
+                          "Your desktop may reserve some shortcuts such as Alt+Tab and Super.")
 
         profile = self._section(parent, "Profile", "A profile applies a ready-made routing and input preset.")
         self._combo(profile, "Profile", "profile", tuple((name.title(), name) for name in PROFILES))
@@ -181,7 +165,7 @@ class SettingsView(ttk.Frame):
         s = self.theme.spacing
         section = self._section(
             parent,
-            "Shortcut labels",
+            "Keyboard shortcuts",
             "Enter a key with optional Ctrl, Alt, Shift or Win modifiers.",
         )
         for label, key in (("Toggle", "toggle_shortcut_display"), ("Emergency return", "emergency_shortcut_display")):
@@ -190,9 +174,9 @@ class SettingsView(ttk.Frame):
             ttk.Label(row, text=label, style="TLabel", width=20, anchor=tk.W).pack(side=tk.LEFT, padx=(0, s["sm"]))
             ttk.Entry(row, textvariable=self.vars[key], width=28).pack(side=tk.LEFT, fill=tk.X)
 
-        self.toggle_preview = ttk.Label(section, text="", style="CardMuted.TLabel")
+        self.toggle_preview = ttk.Label(section, text="", style="Muted.TLabel")
         self.toggle_preview.pack(anchor=tk.W, pady=(s["xs"], 0))
-        self.emergency_preview = ttk.Label(section, text="", style="CardMuted.TLabel")
+        self.emergency_preview = ttk.Label(section, text="", style="Muted.TLabel")
         self.emergency_preview.pack(anchor=tk.W)
         self.shortcut_error = ttk.Label(section, text="", style="Muted.TLabel", justify=tk.LEFT)
         self.shortcut_error.pack(anchor=tk.W, pady=(s["xs"], 0))
@@ -204,33 +188,39 @@ class SettingsView(ttk.Frame):
 
         self._section(
             parent,
-            "Engine behavior",
-            "The input engine currently registers Shift+CapsLock to toggle and Ctrl+Alt+F12 for emergency return. In Phone mode, CapsLock alone also returns to the laptop. Editing these fields updates the labels shown in the app; rebinding the OS hotkeys requires an engine update.",
+            "Getting back",
+            "Saving applies your bindings immediately. Caps Lock alone returns input while phone control is active. "
+            "Ctrl+Alt+F12 is always a backup where the operating system allows it.",
         )
+        self._section(parent, "On Android",
+                      "Use Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+A, Ctrl+Z and Ctrl+Y in editable text. "
+                      "With accessibility enabled, Super opens Home, Alt+Tab shows recent apps and Esc goes back.")
 
     def _build_devices(self, parent: Any) -> None:
         s = self.theme.spacing
-        identity = self._section(parent, "Device names", "Names are shown in the app and on the paired phone.")
-        for label, key in (("Laptop name", "device_name"), ("Phone name", "phone_name")):
+        identity = self._section(parent, "Device names", "The phone sees your computer name. The phone nickname is local to this computer.")
+        for label, key in (("Computer name", "device_name"), ("Phone name", "phone_name")):
             row = ttk.Frame(identity, style="TFrame")
             row.pack(fill=tk.X, pady=(0, s["xs"]))
             ttk.Label(row, text=label, style="TLabel", width=20, anchor=tk.W).pack(side=tk.LEFT, padx=(0, s["sm"]))
             ttk.Entry(row, textvariable=self.vars[key], width=32).pack(side=tk.LEFT, fill=tk.X)
-        self._check(identity, "Reconnect to the paired phone at startup", "auto_connect")
-
-        pairing = self._section(parent, "Pairing", "The pairing secret is stored locally. It is never displayed in the UI or written to the log.")
-        ttk.Button(pairing, text="Pair new device", style="Secondary.TButton", command=self.actions["re_pair"]).pack(side=tk.LEFT, padx=(0, s["sm"]))
-        ttk.Button(pairing, text="Revoke pairing", style="Danger.TButton", command=self.actions["revoke"]).pack(side=tk.LEFT)
-        note = ttk.Label(pairing, text="Revoking pairing stops the server and restores local input. Pair again to connect a phone.", style="Muted.TLabel", justify=tk.LEFT)
-        note.pack(anchor=tk.W, pady=(s["sm"], 0))
-        wrap_on_resize(note, pairing, inset=8)
+        pairing = self._section(parent, "Pairing",
+            "Pairing a new phone revokes the old one. Forgetting a phone stops listening and restores local input.")
+        row = ttk.Frame(pairing)
+        row.pack(fill=tk.X, pady=(s["sm"], 0))
+        ttk.Button(row, text="Pair new phone", style="Secondary.TButton",
+                   command=self.actions["new_qr"]).pack(side=tk.LEFT, padx=(0, s["sm"]))
+        ttk.Button(row, text="Forget phone", style="Danger.TButton", command=self.actions["revoke"]).pack(side=tk.LEFT)
 
     def _build_input(self, parent: Any) -> None:
         routing = self._section(parent, "Routing", "Choose where input goes when you switch to the phone.")
         self._combo(routing, "Default phone mode", "default_mode", PHONE_MODE_CHOICES)
-        self._combo(routing, "Pointer rate", "pointer_rate_hz", (("30 Hz", "30"), ("60 Hz", "60"), ("120 Hz", "120")), "Higher rates need a phone and network that can keep up.")
+        self._combo(routing, "Pointer rate", "pointer_rate_hz", (("30 Hz", "30"), ("60 Hz", "60"), ("120 Hz", "120")), "Both devices limit the update rate. The lower setting takes effect.")
 
-        scroll = self._section(parent, "Scroll and buttons", "Scroll is translated into touch gestures in Touch Pointer mode.")
+        scroll = self._section(parent, "Phone preferences",
+                               "Enable this to use the button, wheel and cursor settings below and in Appearance. "
+                               "Otherwise the phone uses its own preferences.")
+        self._check(scroll, "Use this computer’s pointer settings on the phone", "override_phone")
         self._combo(scroll, "Scroll direction", "scroll_direction", (("Natural", 1), ("Reverse", -1)))
         s_sm = self.theme.spacing["xs"]
         row = ttk.Frame(scroll, style="TFrame")
@@ -241,22 +231,24 @@ class SettingsView(ttk.Frame):
         self.sensitivity_label = ttk.Label(row, text="", style="Muted.TLabel", width=8)
         self.sensitivity_label.pack(side=tk.LEFT, padx=(self.theme.spacing["sm"], 0))
         self.vars["scroll_sensitivity"].trace_add("write", self._update_sensitivity_label)
-        self._combo(scroll, "Right button", "right_button_action", (("Context menu tap", "context"), ("Back", "back"), ("Not forwarded", "none")))
-        self._combo(scroll, "Middle button", "middle_button_action", (("Not forwarded", "none"), ("Auto-scroll", "autoscroll"), ("Home", "home")))
-        note = ttk.Label(scroll, text="Button actions depend on companion support. Right-click and middle-click are not native Android mouse events.", style="Muted.TLabel", justify=tk.LEFT)
+        self._combo(scroll, "Right button", "right_button_action", (("Long press", "context"), ("Back", "back"), ("No action", "none")))
+        self._combo(scroll, "Middle button", "middle_button_action", (("No action", "none"), ("Recent apps", "recents"), ("Home", "home")))
+        note = ttk.Label(scroll, text="Scrolling uses touch swipes. Shift + wheel scrolls horizontally.", style="Muted.TLabel", justify=tk.LEFT)
         note.pack(anchor=tk.W, pady=(s_sm, 0))
         wrap_on_resize(note, scroll, inset=8)
 
     def _build_appearance(self, parent: Any) -> None:
         s = self.theme.spacing
         theme_section = self._section(parent, "Theme", "Changes preview immediately and are saved with Save settings.")
+        row = ttk.Frame(theme_section)
+        row.pack(fill=tk.X, pady=(0, s["sm"]))
         for label, value in (("System", "system"), ("Light", "light"), ("Dark", "dark")):
-            ttk.Radiobutton(theme_section, text=label, value=value, variable=self.vars["theme"], command=self._preview_theme).pack(side=tk.LEFT, padx=(0, s["lg"]))
+            ttk.Radiobutton(row, text=label, value=value, variable=self.vars["theme"], command=self._preview_theme).pack(side=tk.LEFT, padx=(0, s["lg"]))
         accent = self._combo(theme_section, "Accent", "accent", tuple((name.title(), name) for name in ACCENTS))
         accent.bind("<<ComboboxSelected>>", self._preview_theme)
         self._check(theme_section, "Compact layout", "compact_mode", self._preview_theme)
 
-        cursor = self._section(parent, "Touch Pointer cursor", "A visual overlay for Touch Pointer, not a native Android pointer.")
+        cursor = self._section(parent, "Phone cursor", "Enable computer pointer settings under Input to use this preview on your phone.")
         preview_row = ttk.Frame(cursor, style="TFrame")
         preview_row.pack(fill=tk.X, pady=(0, s["sm"]))
         self.cursor_canvas = tk.Canvas(
@@ -286,20 +278,18 @@ class SettingsView(ttk.Frame):
     def _build_advanced(self, parent: Any) -> None:
         s = self.theme.spacing
         diagnostics = self._section(parent, "Diagnostics")
-        self._check(diagnostics, "Enable diagnostics view and status log", "diagnostics_enabled")
+        self._check(diagnostics, "Keep a status log in memory", "diagnostics_enabled")
         ttk.Button(diagnostics, text="Export log", style="Secondary.TButton", command=self.actions["export_log"]).pack(anchor=tk.W, pady=(0, s["sm"]))
 
-        network = self._section(parent, "Connection", "The server waits for a phone on the local network.")
+        network = self._section(parent, "Connection", "Return input if the phone stops responding. Choose 3 to 15 seconds.")
         row = ttk.Frame(network, style="TFrame")
         row.pack(fill=tk.X)
         ttk.Label(row, text="Heartbeat timeout (seconds)", style="TLabel").pack(side=tk.LEFT, padx=(0, s["md"]))
         ttk.Entry(row, textvariable=self.vars["connection_timeout"], width=10).pack(side=tk.LEFT)
 
-        notes = self._section(parent, "Developer note")
-        for text in DEVELOPER_NOTES:
-            label = ttk.Label(notes, text=text, style="Muted.TLabel", justify=tk.LEFT)
-            label.pack(anchor=tk.W, pady=(0, s["xs"]))
-            wrap_on_resize(label, notes, inset=8)
+        self._section(parent, "Privacy",
+                      "Pair on a network you trust. The phone verifies the certificate in the QR code. "
+                      "The status log excludes input, QR codes and pairing keys.")
 
     def select_tab(self, title: str) -> None:
         for index in range(self.notebook.index("end")):
@@ -308,13 +298,13 @@ class SettingsView(ttk.Frame):
                 return
 
     def _mark_custom(self, *args: Any) -> None:
-        if not self._applying_profile and self.vars["profile"].get() != "custom":
-            self.vars["profile"].set("custom")
+        if not self._applying_profile and self.vars["profile"].get() != "Custom":
+            self.vars["profile"].set("Custom")
 
     def _apply_profile(self, *args: Any) -> None:
         if self._applying_profile:
             return
-        preset = PROFILE_PRESETS.get(self.vars["profile"].get())
+        preset = PROFILE_PRESETS.get(self._combo_maps["profile"].get(self.vars["profile"].get()))
         if not preset:
             return
         self._applying_profile = True
@@ -329,7 +319,7 @@ class SettingsView(ttk.Frame):
                     self.vars[key].set(value)
             self._preview_theme()
         finally:
-            self._applying = False
+            self._applying_profile = False
 
     def _preview_theme(self, *args: Any) -> None:
         if not self._ready:
@@ -356,14 +346,18 @@ class SettingsView(ttk.Frame):
             return
         try:
             value = float(self.vars["scroll_sensitivity"].get())
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, tk.TclError):
             value = 1.0
         self.sensitivity_label.configure(text=f"{value:.2f}x")
 
     def _pick_color(self, key: str) -> None:
-        chosen = colorchooser.askcolor(color=self.vars[key].get(), title="Choose cursor color")
+        chosen = colorchooser.askcolor(color=self._color(key), title="Choose cursor color")
         if chosen and chosen[1]:
             self.vars[key].set(str(chosen[1]).upper())
+
+    def _color(self, key: str) -> str:
+        value = self.vars[key].get().strip()
+        return value if re.fullmatch(r"#[0-9A-Fa-f]{6}", value) else DEFAULT_CONFIG[key]
 
     def _draw_cursor_preview(self, *args: Any) -> None:
         if not hasattr(self, "cursor_canvas"):
@@ -372,8 +366,8 @@ class SettingsView(ttk.Frame):
         p = self.theme.palette
         canvas.configure(bg=p.surface_alt, highlightbackground=p.border)
         canvas.delete("all")
-        fill = self.vars["cursor_fill"].get() or p.text
-        outline = self.vars["cursor_outline"].get() or p.accent
+        fill = self._color("cursor_fill")
+        outline = self._color("cursor_outline")
         shape = self._combo_maps["cursor_shape"].get(self.vars["cursor_shape"].get(), "arrow")
         size_name = self._combo_maps["cursor_size"].get(self.vars["cursor_size"].get(), "medium")
         scale = {"small": 0.7, "medium": 1.0, "large": 1.35}.get(size_name, 1.0)
@@ -416,21 +410,25 @@ class SettingsView(ttk.Frame):
             rate = int(rate_value)
             if rate not in POINTER_RATES:
                 errors.append("Pointer rate must be 30, 60 or 120 Hz.")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, tk.TclError):
             errors.append("Pointer rate must be 30, 60 or 120 Hz.")
         for key, label, low, high in (
             ("scroll_sensitivity", "Scroll sensitivity", 0.25, 3.0),
-            ("connection_timeout", "Heartbeat timeout", 3.0, 120.0),
+            ("connection_timeout", "Heartbeat timeout", 3.0, 15.0),
         ):
             try:
                 value = float(self.vars[key].get())
                 if not low <= value <= high:
                     raise ValueError
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, tk.TclError):
                 errors.append(f"{label} must be between {low} and {high}.")
-        for key, label in (("device_name", "Laptop name"), ("phone_name", "Phone name")):
+        for key, label in (("device_name", "Computer name"), ("phone_name", "Phone name")):
             if not self.vars[key].get().strip():
                 errors.append(f"{label} cannot be empty.")
+        for key in ("cursor_fill", "cursor_outline"):
+            if self.vars[key].get().strip() != self._color(key):
+                errors.append("Use six hexadecimal digits for each color, such as #FFFFFF.")
+                break
         return errors
 
     def collect(self) -> Dict[str, Any]:
@@ -444,18 +442,17 @@ class SettingsView(ttk.Frame):
             elif kind == "float":
                 try:
                     result[key] = round(float(value), 2)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, tk.TclError):
                     result[key] = DEFAULT_CONFIG[key]
-            elif key == "pointer_rate_hz":
+            elif key in ("pointer_rate_hz", "scroll_direction"):
                 try:
                     result[key] = int(value)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, tk.TclError):
                     result[key] = DEFAULT_CONFIG[key]
             else:
                 result[key] = str(value).strip()
         result["toggle_shortcut_display"] = normalize(result["toggle_shortcut_display"])
         result["emergency_shortcut_display"] = normalize(result["emergency_shortcut_display"])
-        result["scroll_direction"] = int(result["scroll_direction"]) if result["scroll_direction"] in (1, -1) else 1
         return result
 
     def _save(self) -> None:
@@ -464,5 +461,5 @@ class SettingsView(ttk.Frame):
             messagebox.showwarning("InputBridge", "Fix the following before saving:\n\n- " + "\n- ".join(errors))
             return
         settings = self.collect()
-        self.actions["save"](settings)
-        self.status_var.set("Settings saved on this device.")
+        if self.actions["save"](settings):
+            self.status_var.set("Settings saved on this device.")

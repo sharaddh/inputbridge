@@ -6,22 +6,11 @@ from typing import Any, Callable, Dict
 
 from inputbridge.ui.widgets import Card, ScrolledFrame, wrap_on_resize
 
-TOUCH_POINTER_NOTE = (
-    "Touch Pointer is an accessibility-gesture compatibility layer. It does not "
-    "provide native hover, drag, wheel or right-click semantics, and it is not "
-    "native Android mouse support."
-)
-
-TRUSTED_NETWORK_NOTE = (
-    "Pairing uses HMAC; input traffic uses AES-256-GCM. Keep InputBridge on a trusted "
-    "local network. Logs contain status only, never typed keys, text or tokens."
-)
-
+MAX_LOG_LINES = 500
+TOUCH_POINTER_NOTE = "The phone converts mouse input into taps, long presses and swipes."
+TRUSTED_NETWORK_NOTE = "The log includes connection status and your local address. It excludes keystrokes and pairing credentials."
 METRICS = (
-    "Pointer updates/sec",
-    "Median link latency",
-    "Dropped movement events",
-    "Queue depth",
+    "Pointer updates / second", "Median round trip", "Capture to queue", "Pointer samples", "Input queue",
 )
 
 
@@ -62,7 +51,7 @@ class DiagnosticsView(ttk.Frame):
         for index, name in enumerate(METRICS):
             variable = tk.StringVar(value="Not available")
             self.metric_vars.append(variable)
-            ttk.Label(grid, text=f"{name}:", style="CardMuted.TLabel").grid(row=index, column=0, sticky=tk.W, padx=(0, s["md"]), pady=1)
+            ttk.Label(grid, text=name, style="CardMuted.TLabel").grid(row=index, column=0, sticky=tk.W, padx=(0, s["md"]), pady=1)
             ttk.Label(grid, textvariable=variable, style="Card.TLabel").grid(row=index, column=1, sticky=tk.W, pady=1)
 
         caps_card = Card(host, self.theme)
@@ -80,7 +69,7 @@ class DiagnosticsView(ttk.Frame):
         log_frame.pack(fill=tk.BOTH, expand=True, pady=(s["sm"], s["sm"]))
         self.log_text = tk.Text(
             log_frame,
-            height=10,
+            height=7,
             wrap=tk.WORD,
             bd=0,
             highlightthickness=0,
@@ -97,7 +86,7 @@ class DiagnosticsView(ttk.Frame):
         ttk.Button(buttons, text="Export log", style="Secondary.TButton", command=self.actions["export_log"]).pack(side=tk.LEFT, padx=(0, s["sm"]))
         ttk.Button(buttons, text="Clear log", style="Secondary.TButton", command=self.actions["clear_log"]).pack(side=tk.LEFT)
 
-        self.disabled_label = ttk.Label(host, text="Diagnostics are off. Enable them in Settings > Advanced.", style="Muted.TLabel")
+        self.disabled_label = ttk.Label(host, text="Status log is off. Enable it in Settings › Advanced.", style="Muted.TLabel")
 
         safety = Card(host, self.theme)
         safety.pack(fill=tk.X)
@@ -129,21 +118,26 @@ class DiagnosticsView(ttk.Frame):
             if not self.disabled_label.winfo_manager():
                 self.disabled_label.pack(before=self._safety, anchor=tk.W, pady=(0, self.theme.spacing["md"]))
 
-    def set_status(self, connected: bool, paired: bool, port: int, device_name: str) -> None:
-        self.link_var.set("Link: connected" if connected else "Link: waiting for phone")
-        self.pair_var.set("Pairing: approved" if paired else "Pairing: none")
-        self.device_var.set(f"Laptop: {device_name}   Port: {port}")
+    def set_status(self, connected, paired, port, device_name, listening, host) -> None:
+        self.link_var.set("Connected over TLS" if connected else "Listening" if listening else "Stopped")
+        self.pair_var.set("Phone paired" if paired else "No paired phone")
+        self.device_var.set(f"{device_name}    ·    {host}:{port}" if host else "No local network")
 
     def set_metrics(self, data: Dict[str, Any]) -> None:
         interval = float(data.get("pointer_interval_ms", 16.67))
+        def ms(key):
+            value = data.get(key)
+            return "Waiting for a sample" if value is None else f"{value:.2f} ms"
         values = [
-            f"target {1000.0 / max(interval, 1.0):.0f}/s ({interval:.1f} ms)",
-            f"ACK {data.get('ack_rtt_ms', 0)} ms · capture→send {data.get('capture_to_send_ms', 0)} ms",
-            f"{data.get('moves_stale', 0)} stale · {data.get('moves_unchanged', 0)} unchanged · {data.get('moves_coalesced', 0)} coalesced",
-            f"{data.get('queue_depth', 0)} (max {data.get('max_queue_depth', 0)}) · sent {data.get('moves_sent', 0)}",
+            f"{data.get('moves_per_second', 0)}   ·   limit {1000.0 / max(interval, 1.0):.0f} Hz",
+            ms("ack_rtt_ms"),
+            ms("capture_to_send_ms"),
+            f"{data.get('moves_stale', 0)} stale · {data.get('moves_unchanged', 0)} unchanged · {data.get('moves_coalesced', 0)} combined",
+            f"{data.get('queue_depth', 0)} pending · {data.get('max_queue_depth', 0)} peak · {data.get('dropped', 0)} lost",
         ]
         for variable, value in zip(self.metric_vars, values):
-            variable.set(value)
+            if variable.get() != value:
+                variable.set(value)
 
     def set_capabilities(self, capabilities: Dict[str, Any]) -> None:
         if not capabilities:
@@ -166,6 +160,9 @@ class DiagnosticsView(ttk.Frame):
     def append(self, message: str) -> None:
         self.log_text.configure(state=tk.NORMAL)
         self.log_text.insert(tk.END, message.rstrip() + "\n")
+        count = int(self.log_text.index("end-1c").split(".")[0]) - 1
+        if count > MAX_LOG_LINES:
+            self.log_text.delete("1.0", f"{count - MAX_LOG_LINES + 1}.0")
         self.log_text.see(tk.END)
         self.log_text.configure(state=tk.DISABLED)
 

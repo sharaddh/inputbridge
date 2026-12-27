@@ -110,7 +110,7 @@ class ThemeManager:
     def _build_tokens(self) -> None:
         compact = self.compact()
         scale = 9 if compact else 10
-        family = "Segoe UI"
+        family = "Segoe UI" if sys.platform == "win32" else "Sans"
         self.fonts.clear()
         self.fonts.update(
             {
@@ -122,7 +122,7 @@ class ThemeManager:
                 "title": (family, 16 if compact else 19, "bold"),
                 "hero": (family, 19 if compact else 23, "bold"),
                 "button": (family, scale + 1, "bold"),
-                "mono": ("Consolas", 9),
+                "mono": ("Consolas" if sys.platform == "win32" else "Monospace", 9),
             }
         )
         factor = 0.75 if compact else 1.0
@@ -204,6 +204,7 @@ class ThemeManager:
         style.configure("Title.TLabel", background=p.bg, foreground=p.text, font=fonts["title"])
         style.configure("Subtitle.TLabel", background=p.bg, foreground=p.text, font=fonts["subtitle"])
         style.configure("Card.TLabel", background=p.surface, foreground=p.text, font=fonts["body"])
+        style.configure("Hero.TLabel", background=p.surface, foreground=p.text, font=fonts["title"])
         style.configure("CardTitle.TLabel", background=p.surface, foreground=p.text, font=fonts["subtitle"])
         style.configure("CardMuted.TLabel", background=p.surface, foreground=p.muted, font=fonts["small"])
         style.configure("Status.TLabel", background=p.bg, foreground=p.muted, font=fonts["body_bold"])
@@ -259,7 +260,7 @@ class ThemeManager:
             background=p.surface_alt,
             foreground=p.muted,
             font=fonts["body_bold"],
-            padding=(self.spacing["lg"], self.spacing["sm"]),
+            padding=(self.spacing["md"], self.spacing["sm"]),
             borderwidth=0,
         )
         style.map(
@@ -278,6 +279,9 @@ class ThemeManager:
         style.map("TEntry", fieldbackground=[("disabled", p.surface_alt), ("", p.surface)], foreground=[("disabled", p.muted), ("", p.text)])
         style.configure("TCombobox", fieldbackground=p.surface, foreground=p.text, arrowcolor=p.muted, bordercolor=p.border, padding=(6, 4))
         style.map("TCombobox", fieldbackground=[("disabled", p.surface_alt), ("", p.surface)], foreground=[("disabled", p.muted), ("", p.text)])
+        style.map("TCombobox", fieldbackground=[("readonly", p.surface), ("disabled", p.surface_alt)], foreground=[("disabled", p.muted), ("readonly", p.text)], selectbackground=[("readonly", p.surface)], selectforeground=[("readonly", p.text)])
+        self.root.option_add("*TCombobox*Listbox.background", p.surface)
+        self.root.option_add("*TCombobox*Listbox.foreground", p.text)
         style.configure("TSpinbox", fieldbackground=p.surface, foreground=p.text, arrowcolor=p.muted, bordercolor=p.border, padding=(6, 4))
         style.configure("TScale", background=p.bg, troughcolor=p.surface_alt, bordercolor=p.bg, lightcolor=p.accent, darkcolor=p.accent)
         style.configure("TScrollbar", background=p.surface_alt, troughcolor=p.bg, bordercolor=p.bg, arrowcolor=p.muted)

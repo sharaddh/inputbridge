@@ -37,8 +37,9 @@ class ScrolledFrame(ttk.Frame):
         self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.inner.bind("<Configure>", self._on_inner_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
-        self.canvas.bind("<MouseWheel>", self._on_mousewheel)
-        self.inner.bind("<MouseWheel>", self._on_mousewheel)
+        top = self.winfo_toplevel()
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            top.bind(event, self._on_mousewheel, add="+")
         theme.subscribe(self._on_palette)
 
     def _on_palette(self, palette: Any) -> None:
@@ -51,8 +52,17 @@ class ScrolledFrame(ttk.Frame):
         self.canvas.itemconfigure(self._window, width=event.width)
 
     def _on_mousewheel(self, event: Any) -> None:
+        if not self.winfo_ismapped() or self.canvas.yview() == (0.0, 1.0):
+            return
+        target = self.winfo_containing(event.x_root, event.y_root)
+        while target is not None and target is not self:
+            if isinstance(target, (tk.Text, ttk.Combobox)):
+                return
+            target = target.master
+        if target is None:
+            return
         if event.delta:
-            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+            self.canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
         elif event.num == 4:
             self.canvas.yview_scroll(-1, "units")
         elif event.num == 5:
@@ -73,4 +83,4 @@ def wrap_on_resize(widget: Any, master: Any, inset: int = 8) -> None:
             except tk.TclError:
                 pass
 
-    master.bind("<Configure>", on_configure)
+    master.bind("<Configure>", on_configure, add="+")
