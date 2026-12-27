@@ -83,7 +83,7 @@ object BridgeRuntime {
         val owner = generation
         publish(Status(LinkState.CONNECTING, "Connecting to laptop…"))
         try {
-            BridgeForegroundService.start(context)
+            BridgeForegroundService.start(context, owner)
         } catch (_: RuntimeException) {
             stopClient("Could not start the connection. Open InputBridge and try again.")
             return
@@ -177,7 +177,9 @@ object BridgeRuntime {
                 ui.post {
                     if (status.route !== route || locked()) return@post
                     if (System.nanoTime() > deadlineNs) {
-                        stopClient("Input delayed. Reconnect to continue.")
+                        synchronized(BridgeRuntime) {
+                            if (status.route === route) stopClient("Input delayed. Reconnect to continue.")
+                        }
                         return@post
                     }
                     val editor = BridgeIme.instance?.editor()
@@ -206,6 +208,20 @@ object BridgeRuntime {
     @Synchronized fun stopClient(message: String = "Disconnected") {
         detach()
         publish(Status(message = message))
+    }
+
+    @Synchronized fun serviceStopped(owner: Long) {
+        // Android may destroy a service that requested stopSelf just before
+        // the user pressed Reconnect. Only its own session can be stopped.
+        if (generation == owner && status.link != LinkState.STOPPED) stopClient()
+    }
+
+    @Synchronized fun keyboardChanged() {
+        if (status.route.keyboard && !keyboardSelected()) {
+            stopClient("Keyboard changed. Select InputBridge and reconnect to type.")
+        } else {
+            invalidateCapabilities()
+        }
     }
 
     @Synchronized fun revoke() {

@@ -1,6 +1,10 @@
 {
-  "protocolVersion": 1,
+  "v": 1,
   "type": "hello",
-  "appVersion": "0.0.0-prototype",
-  "role": "windows"
+  "sessionId": "0123456789abcdef0123456789abcdef",
+  "seq": 1,
+  "ts": 1798761600000,
+  "payload": {
+    "protocol": 3
+  }
 }

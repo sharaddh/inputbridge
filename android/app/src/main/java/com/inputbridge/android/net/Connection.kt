@@ -60,7 +60,7 @@ internal class FrameReader(private val stream: InputStream) {
             val byte = chunk[pos++]
             if (byte == '\n'.code.toByte()) {
                 require(length > 0)
-                val value = String(frame, 0, length, Charsets.UTF_8)
+                val value = frame.decodeToString(0, length, throwOnInvalidSequence = true)
                 length = 0
                 return value
             }
@@ -88,8 +88,8 @@ internal class InputTiming {
 
     /** Share one budget with the Android UI and gesture queues. */
     fun deadlineNs(payload: JSONObject, receivedNs: Long = System.nanoTime()): Long? {
-        val sent = payload.getLong("tSendMonoNs")
-        val captured = payload.getLong("tCaptureMonoNs")
+        val sent = payload.integer("tSendMonoNs")
+        val captured = payload.integer("tCaptureMonoNs")
         require(captured in 1..sent)
         val extra = observe(sent, receivedNs)
         if (extra > MAX_AGE_NS || sent - captured > MAX_AGE_NS - extra) return null
@@ -99,6 +99,12 @@ internal class InputTiming {
     companion object {
         const val MAX_AGE_NS = 250_000_000L
     }
+}
+
+private fun JSONObject.integer(name: String): Long = when (val value = opt(name)) {
+    is Int -> value.toLong()
+    is Long -> value
+    else -> Long.MIN_VALUE
 }
 
 data class Route(
@@ -116,11 +122,13 @@ data class Route(
             "pointer" -> mouse && input.coordinate("x") && input.coordinate("y") &&
                 when (action) {
                     "move" -> true
-                    "wheel" -> input.integer("delta") in -32768L..32767L
+                    "wheel" -> input.integer("delta") in -32768L..32767L &&
+                        wheelFlags.all { !input.has(it) || input.opt(it) is Boolean }
                     "down", "up" -> input.optString("button") in buttons
                     else -> false
                 }
             "key" -> keyboard && action == "down" && input.integer("vk") in 1L..255L &&
+                keyFlags.all { !input.has(it) || input.opt(it) is Boolean } &&
                 (!input.has("char") || (input.opt("char") as? String)?.length in 0..8)
             else -> false
         }
@@ -129,11 +137,8 @@ data class Route(
     companion object {
         private val buttons = setOf("left", "right", "middle", "back", "forward")
 
-        private fun JSONObject.integer(name: String): Long = when (val value = opt(name)) {
-            is Int -> value.toLong()
-            is Long -> value
-            else -> Long.MIN_VALUE
-        }
+        private val keyFlags = arrayOf("ctrl", "alt", "shift", "win", "repeat")
+        private val wheelFlags = arrayOf("ctrl", "alt", "shift", "horizontal")
 
         private fun JSONObject.coordinate(name: String) =
             opt(name) is Number && optDouble(name) in 0.0..1.0

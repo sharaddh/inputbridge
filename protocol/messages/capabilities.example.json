@@ -1,13 +1,18 @@
 {
-  "protocolVersion": 1,
-  "type": "capabilities",
   "capabilities": {
-    "keyboardText": true,
-    "keyEvents": false,
+    "accessibility": true,
+    "locked": false,
+    "ime": true,
     "pointerTap": true,
     "pointerSwipe": true,
-    "pointerMove": false,
+    "pointerMove": true,
     "mouseButtons": false,
-    "scroll": false
+    "scroll": true,
+    "text": true,
+    "keyEvents": true,
+    "pointerRateHz": 120,
+    "deviceName": "Android phone",
+    "screenWidth": 1080,
+    "screenHeight": 2340
   }
 }

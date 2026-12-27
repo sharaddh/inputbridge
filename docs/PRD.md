@@ -1,6 +1,6 @@
 # PRD (Summary)
 
-Source of truth: `../InputBridge_PRD_SRS_TRD.md` (sections 1–5, 12–13).
+This page summarizes the original Windows product brief. The [current setup guide](../README.md) and [requirements](SRS.md) describe the Windows, Linux and Android implementation.
 
 ## Vision
 Switch a physical keyboard + wireless mouse between Windows 11 laptop and Android phone using a configurable global shortcut.

@@ -50,6 +50,20 @@ class TestDesktop(unittest.TestCase):
         self.assertFalse(self.app.home.code.find_all())
         self.assertFalse(self.app.server.listening)
 
+    def test_countdown_reuses_commands_and_stops_listening(self):
+        self.app.server.port = 0
+        self.app.session.start()
+        self.app._refresh()
+        button = self.app.home.secondary
+        command = button.cget("command")
+        for _ in range(10):
+            self.app.server._expires -= 1
+            self.app._refresh()
+        self.assertEqual(button.cget("command"), command)
+        button.invoke()
+        self.assertFalse(self.app.server.listening)
+        self.assertFalse(self.app.home.code.find_all())
+
     def test_settings_apply_real_bindings_profile_and_validation(self):
         self.app._open_settings("Appearance")
         view = self.app.settings
@@ -109,6 +123,49 @@ class TestDesktop(unittest.TestCase):
         scheduled = self.capture._focus_check
         self.capture.stop()
         self.assertNotIn(scheduled, self.root.tk.call("after", "info"))
+
+    def test_linux_auto_repeat_is_distinct_from_two_pastes(self):
+        self.capture.set_routing(True, False, 5)
+        self.capture.sync()
+        self.root.update()
+        window = self.capture.surface
+        window.focus_force()
+        self.root.update()
+        for key, stamp in (("KeyPress-Control_L", 1), ("KeyPress-v", 2),
+                           ("KeyRelease-v", 600), ("KeyPress-v", 600),
+                           ("KeyRelease-v", 650), ("KeyPress-v", 750),
+                           ("KeyRelease-v", 800), ("KeyRelease-Control_L", 810)):
+            window.event_generate(f"<{key}>", time=stamp)
+        self.root.update()
+        self.assertEqual(self.capture.capture_stats()["queue_depth"], 3)
+        events = [self.capture.events.next(0, threading.Event()) for _ in range(3)]
+        self.assertEqual([event["repeat"] for event in events], [False, True, False])
+        self.assertTrue(all(event["vk"] == 86 and event["ctrl"] for event in events))
+        self.assertFalse(self.capture._mods())
+
+    def test_switch_shortcut_preserves_letter_case_for_both_lock_states(self):
+        from types import SimpleNamespace
+        cap = self.capture
+        cap.on_toggle = lambda: cap.set_routing(True, False, 5)
+        for initial in (False, True):
+            self.root.focus_force()
+            self.root.update()
+            self.root.event_generate("<KeyPress-Shift_L>")
+            self.root.event_generate("<KeyPress-Caps_Lock>", state=1 | (2 if initial else 0))
+            self.root.event_generate("<KeyRelease-Caps_Lock>")
+            self.root.event_generate("<KeyRelease-Shift_L>")
+            cap.sync()
+            self.root.update()
+            for char in ("a", "A"):
+                event = SimpleNamespace(widget=cap.surface, char=char, keysym=char,
+                                        keycode=38, state=0 if initial else 2, time=0)
+                self.assertEqual(cap._press(event), "break")
+                cap._release(event)
+                self.assertGreater(cap.capture_stats()["queue_depth"], 0)
+                self.assertEqual(cap.events.next(0, threading.Event())["char"], char.swapcase())
+            cap.set_routing(False, False)
+            cap.sync()
+            self.assertIsNone(cap._caps_before_switch)
 
     def test_linux_mouse_edges_click_wheel_and_exit(self):
         from inputbridge.routing_state import RoutingMode

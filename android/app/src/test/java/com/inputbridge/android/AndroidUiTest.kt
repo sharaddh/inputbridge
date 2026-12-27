@@ -1,12 +1,19 @@
 package com.inputbridge.android
 
 import android.app.Activity
+import android.content.ClipboardManager
+import android.graphics.Insets
+import android.view.WindowInsets
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.Spinner
 import com.inputbridge.android.ime.EditorKeys
+import com.inputbridge.android.input.CoordinateMapper
+import com.inputbridge.android.input.Pixel
 import com.inputbridge.android.settings.SettingsStore
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -20,6 +27,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h760dp")
 class AndroidUiTest {
+    @Suppress("DEPRECATION")
+    @Test @Config(sdk = [29])
+    fun androidTenMapsTheFullSurfaceBetweenTheSystemBars() {
+        val mapper = CoordinateMapper(org.robolectric.RuntimeEnvironment.getApplication())
+        val full = mapper.area
+        mapper.refresh(WindowInsets.Builder()
+            .setStableInsets(Insets.of(9, 58, 12, 30))
+            .setSystemWindowInsets(Insets.of(9, 58, 12, 330)).build())
+        assertEquals(Pixel(9, 58), mapper.area.point(0f, 0f))
+        assertEquals(Pixel(full.right - 13, full.bottom - 31), mapper.area.point(1f, 1f))
+    }
+
     private class Editor(target: View) : BaseInputConnection(target, true) {
         val commands = mutableListOf<Int>()
         val text = mutableListOf<String>()
@@ -40,6 +59,33 @@ class AndroidUiTest {
     }
 
     private fun key(vk: Int) = JSONObject().put("vk", vk).put("action", "down")
+
+    @Test fun copyCutAndPasteUseTheAndroidEditorsClipboard() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val edit = EditText(activity)
+        activity.setContentView(edit)
+        edit.requestFocus()
+        edit.setText("one two")
+        edit.setSelection(0, 3)
+        val connection = requireNotNull(edit.onCreateInputConnection(EditorInfo()))
+        fun shortcut(vk: Int, repeat: Boolean = false, shift: Boolean = false) {
+            EditorKeys.apply(connection, key(vk).put("ctrl", true).put("repeat", repeat).put("shift", shift))
+        }
+        shortcut(67)
+        val clipboard = activity.getSystemService(ClipboardManager::class.java)
+        assertEquals("one", clipboard?.primaryClip?.getItemAt(0)?.text.toString())
+        edit.setSelection(4, 7)
+        shortcut(86)
+        shortcut(86, repeat = true)
+        assertEquals("one one", edit.text.toString())
+        shortcut(65)
+        shortcut(88)
+        assertEquals("", edit.text.toString())
+        shortcut(86, shift = true)
+        assertEquals("one one", edit.text.toString())
+        controller.pause().stop().destroy()
+    }
 
     @Test fun editorShortcutsAndFallbackEvents() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()

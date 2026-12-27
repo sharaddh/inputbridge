@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.serialization import Encoding
 
+from inputbridge.capture import Capture
+from inputbridge.controller import BridgeController
 from inputbridge.identity import Identity, PairingStore
 from inputbridge.net_server import BridgeServer, is_lan_address
 from inputbridge.protocol import (
@@ -18,6 +20,7 @@ from inputbridge.protocol import (
     make_message, verify,
 )
 from inputbridge.qrcode import make_matrix
+from inputbridge.routing_state import RoutingMode
 from inputbridge.transport import FrameBuffer
 
 SECRET = bytes(range(16))
@@ -193,6 +196,46 @@ class TestTransport(unittest.TestCase):
         phone.pair()
         phone.sock.sendall(b'{"partial":')
         self.assertTrue(self.disconnected.wait(1.5))
+
+    def test_unconfirmed_input_restores_control_over_real_tls(self):
+        class SyntheticCapture(Capture):
+            running = False
+
+            def start(self):
+                self.running = True
+
+            def stop(self):
+                self.running = False
+
+        ready, active, returned = threading.Event(), threading.Event(), threading.Event()
+
+        def changed(mode):
+            if mode == RoutingMode.PHONE_KEYBOARD:
+                active.set()
+            elif mode == RoutingMode.LAPTOP and active.is_set():
+                returned.set()
+
+        ctrl = BridgeController(self.server, on_mode=changed, capture_factory=SyntheticCapture,
+                                on_capabilities=lambda caps: ready.set() if caps else None)
+        self.addCleanup(ctrl.stop)
+        ctrl.start()
+        phone = self.phone()
+        phone.pair()
+        phone.send("capabilities", {"capabilities": {"ime": True}})
+        self.assertTrue(ready.wait(1))
+        ctrl.set_mode(RoutingMode.PHONE_KEYBOARD)
+        request = phone.read()
+        self.assertEqual(request["type"], "mode")
+        phone.send("ack", {"echoType": "mode", "accepted": True, "routeId": request["payload"]["routeId"]})
+        self.assertTrue(active.wait(1))
+        self.assertTrue(ctrl.capture._process_key(65, True, text="a"))
+        self.assertEqual(phone.read()["type"], "input")
+        # Leave TCP open without acknowledging the key. The shorter active
+        # watchdog must restore input well before the 5-second idle timeout.
+        self.assertTrue(returned.wait(3))
+        self.assertEqual(ctrl.capture.routing(), (False, False))
+        self.assertFalse(ctrl.capture._process_key(66, True, text="b"))
+        self.assertTrue(self.server.listening)
 
 
 class TestFraming(unittest.TestCase):

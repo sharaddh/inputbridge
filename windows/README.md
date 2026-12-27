@@ -1,6 +1,6 @@
 # Windows desktop
 
-Use Python 3.11 or newer with Tcl/Tk and the [root setup instructions](../README.md#windows). After installing dependencies in an active Python environment, you can also run `.\windows\run_app.ps1` in PowerShell.
+For the standalone executable, follow the [quick start](../release/0.4.0/README.txt). To run from source, use Python 3.11 or newer with Tcl/Tk and the [root setup instructions](../README.md#windows). After installing dependencies in an active Python environment, you can also run `.\windows\run_app.ps1` in PowerShell.
 
 The common Python package lives under `windows/src/inputbridge`. Linux injects its own capture adapter and shares the same controller, TLS server, settings and UI.
 
@@ -12,7 +12,11 @@ The common Python package lives under `windows/src/inputbridge`. Linux injects i
 - Hooks cannot control the secure desktop, sign-in prompts, secure attention sequences or every elevated application. An interrupted connection restores local control and clears queued input. If an application reserves a chord, try an ordinary desktop window.
 - Preferences live in `%USERPROFILE%\.inputbridge\config.json`. Windows protects the enrolled key and certificate key using the current account’s DPAPI in `pairing.bin`. **Disconnect** stops listening. **Forget phone** removes the saved relationship.
 
-## Package later
+## Packaging
+
+See the [portable build instructions](../release/README_RELEASE.md#portable-desktop-builds) for a single executable.
+
+### Optional folder build
 
 From the repository root with an active virtual environment, run
 

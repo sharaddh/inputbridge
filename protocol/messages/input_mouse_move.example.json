@@ -1,14 +1,9 @@
 {
-  "protocolVersion": 1,
-  "sessionId": "random-session-id",
-  "sequence": 1043,
-  "type": "input",
-  "device": "mouse",
-  "event": {
-    "action": "move",
-    "x": 0.52,
-    "y": 0.31,
-    "coordinateSpace": "normalized",
-    "timestamp": 1731930000010
-  }
+  "kind": "pointer",
+  "action": "move",
+  "x": 0.75,
+  "y": 0.25,
+  "routeId": 4,
+  "tCaptureMonoNs": 983456120000,
+  "tSendMonoNs": 983456940000
 }

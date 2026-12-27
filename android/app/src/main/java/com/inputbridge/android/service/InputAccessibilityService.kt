@@ -48,6 +48,7 @@ class InputAccessibilityService : AccessibilityService() {
     private var latest = PointerSample(0.5f, 0.5f, 0L)
     private var lastWakeCheck = 0L
     @Volatile private var route = Route()
+    @Volatile private var geometryVersion = 0L
     private var prepared: Route? = null
     @Volatile var pointerReady = false
         private set
@@ -95,6 +96,7 @@ class InputAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        geometryVersion++
         cancelPending()
         removeCursor()
         installCursor()
@@ -154,7 +156,7 @@ class InputAccessibilityService : AccessibilityService() {
     }
 
     private fun configureCursor() {
-        mapper.refresh()
+        mapper.refresh(cursor?.rootWindowInsets)
         options = PointerOptions.load(BridgeRuntime.preferences)
         cursor?.apply {
             configure(options)
@@ -194,8 +196,9 @@ class InputAccessibilityService : AccessibilityService() {
             } else metrics.coalesced()
             return
         }
+        val geometry = geometryVersion
         main.post {
-            if (!current(owner) || BridgeRuntime.locked()) return@post
+            if (geometry != geometryVersion || !current(owner) || BridgeRuntime.locked()) return@post
             if (System.nanoTime() > sample.deadlineNs) {
                 pressed.clear()
                 metrics.stale()
@@ -297,6 +300,19 @@ class InputAccessibilityService : AccessibilityService() {
             val view = CursorRenderer(this).apply {
                 visibility = View.GONE
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setOnApplyWindowInsetsListener { source, insets ->
+                    if (cursor === source) {
+                        val previous = mapper.area
+                        mapper.refresh(insets)
+                        if (mapper.area != previous) {
+                            geometryVersion++
+                            pressed.clear()
+                            gestures.clear()
+                            if (current(route)) move(latest)
+                        }
+                    }
+                    insets
+                }
             }
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,

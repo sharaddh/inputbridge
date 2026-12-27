@@ -194,7 +194,9 @@ class ThemeManager:
             style.theme_use("clam")
 
         fonts = self.fonts
-        style.configure(".", font=fonts["body"], foreground=p.text, background=p.bg)
+        style.configure(".", font=fonts["body"], foreground=p.text, background=p.bg,
+                        bordercolor=p.border, lightcolor=p.surface, darkcolor=p.surface,
+                        focuscolor=p.accent, selectbackground=p.accent, selectforeground=p.accent_on)
         style.configure("TFrame", background=p.bg)
         style.configure("Card.TFrame", background=p.surface)
         style.configure("Alt.TFrame", background=p.surface_alt)
@@ -217,7 +219,9 @@ class ThemeManager:
             background=[("disabled", p.surface), ("pressed", p.border), ("active", _mix(p.surface_alt, p.border, 0.55)), ("", p.surface_alt)],
             foreground=[("disabled", p.muted), ("", p.text)],
         )
-        style.configure("Primary.TButton", font=fonts["button"], padding=(16, 10), background=p.accent, foreground=p.accent_on, borderwidth=0, focuscolor=p.accent)
+        style.configure("Primary.TButton", font=fonts["button"], padding=(16, 10), background=p.accent,
+                        foreground=p.accent_on, borderwidth=0, focuscolor=p.accent_on,
+                        lightcolor=p.accent, darkcolor=p.accent)
         style.map(
             "Primary.TButton",
             background=[("disabled", p.surface_alt), ("pressed", p.accent_pressed), ("active", p.accent_hover), ("", p.accent)],
@@ -254,18 +258,23 @@ class ThemeManager:
             foreground=[("selected", p.accent_on), ("pressed", p.accent_on), ("", p.text)],
         )
 
-        style.configure("TNotebook", background=p.bg, borderwidth=0, tabmargins=(0, self.spacing["sm"], 0, 0))
+        style.configure("TNotebook", background=p.bg, borderwidth=0, bordercolor=p.bg,
+                        darkcolor=p.bg, lightcolor=p.bg, tabmargins=(0, self.spacing["sm"], 0, 0))
+        tab_padding = (self.spacing["md"], self.spacing["sm"])
         style.configure(
             "TNotebook.Tab",
             background=p.surface_alt,
             foreground=p.muted,
             font=fonts["body_bold"],
-            padding=(self.spacing["md"], self.spacing["sm"]),
+            padding=tab_padding,
+            bordercolor=p.bg, lightcolor=p.bg, darkcolor=p.bg,
             borderwidth=0,
         )
         style.map(
             "TNotebook.Tab",
-            background=[("selected", p.surface), ("active", _mix(p.surface_alt, p.border, 0.5)), ("", p.surface_alt)],
+            padding=[("selected", tab_padding), ("", tab_padding)],
+            lightcolor=[("", p.bg)],
+            background=[("selected", _mix(p.bg, p.accent, 0.12)), ("active", p.surface), ("", p.bg)],
             foreground=[("selected", p.accent), ("", p.muted)],
         )
 
@@ -284,7 +293,9 @@ class ThemeManager:
         self.root.option_add("*TCombobox*Listbox.foreground", p.text)
         style.configure("TSpinbox", fieldbackground=p.surface, foreground=p.text, arrowcolor=p.muted, bordercolor=p.border, padding=(6, 4))
         style.configure("TScale", background=p.bg, troughcolor=p.surface_alt, bordercolor=p.bg, lightcolor=p.accent, darkcolor=p.accent)
-        style.configure("TScrollbar", background=p.surface_alt, troughcolor=p.bg, bordercolor=p.bg, arrowcolor=p.muted)
+        style.configure("TScrollbar", background=p.border, troughcolor=p.bg, bordercolor=p.bg,
+                        lightcolor=p.border, darkcolor=p.border, arrowcolor=p.muted, arrowsize=12)
+        style.map("TScrollbar", background=[("active", p.muted), ("", p.border)])
 
         for subscriber in list(self._subscribers):
             subscriber(p)

@@ -31,6 +31,8 @@ class HomeView(ttk.Frame):
         super().__init__(master)
         self.actions = actions
         self.theme = theme
+        self._mode = Mode.LAPTOP
+        self._pair_actions = {}
         self._last_qr = None
         self._last_state = None
         page = ScrolledFrame(self, theme)
@@ -92,6 +94,8 @@ class HomeView(ttk.Frame):
         self.pair_button.pack(side=tk.LEFT, padx=(0, 8))
         self.secondary = ttk.Button(row, style="Secondary.TButton")
         self.secondary.pack(side=tk.LEFT)
+        for button in (self.pair_button, self.secondary):
+            button.configure(command=lambda b=button: self.actions[self._pair_actions[b]]())
 
     def _build_routes(self, parent):
         top = ttk.Frame(parent, style="Card.TFrame")
@@ -100,7 +104,9 @@ class HomeView(ttk.Frame):
         self.phone_label.pack(side=tk.LEFT, expand=True, fill=tk.X)
         ttk.Button(top, text="Disconnect", style="Danger.TButton",
                    command=self.actions["disconnect"]).pack(side=tk.RIGHT)
-        self.pause = ttk.Button(top, text="Pause", style="Secondary.TButton")
+        self.pause = ttk.Button(top, text="Pause", style="Secondary.TButton",
+                                command=lambda: self.actions["toggle"]() if self._mode == Mode.PAUSED
+                                else self.actions["set_mode"](Mode.PAUSED))
         self.pause.pack(side=tk.RIGHT, padx=(0, 8))
         self.route_title = ttk.Label(parent, style="Hero.TLabel", justify=tk.LEFT)
         self.route_title.pack(anchor=tk.W, pady=(14, 4))
@@ -113,7 +119,8 @@ class HomeView(ttk.Frame):
         self.buttons = {}
         for i, (mode, name) in enumerate(ROUTES.items()):
             row.columnconfigure(i, weight=1, uniform="routes")
-            button = ttk.Button(row, text=name, command=lambda m=mode: self.actions["set_mode"](m))
+            button = ttk.Button(row, text=name, command=lambda m=mode:
+                                self.actions["set_mode"](Mode.LAPTOP if self._mode == m else m))
             button.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0))
             self.buttons[mode] = button
         self._hint(parent, "Ctrl+C / Ctrl+V use the phone clipboard. Super opens Home. Alt+Tab opens recent apps.")
@@ -161,6 +168,7 @@ class HomeView(ttk.Frame):
         if state == self._last_state:
             return
         self._last_state = state
+        self._mode = mode
         self._draw_qr(payload)
         self.keys.configure(text=f"Switch   {cfg['toggle_shortcut_display']}        Emergency return   "
                                  f"{cfg['emergency_shortcut_display']}")
@@ -202,7 +210,7 @@ class HomeView(ttk.Frame):
             self._pairing("Pair your phone",
                           "1.  Join the same Wi-Fi or hotspot.\n\n"
                           "2.  Open InputBridge on Android.\n\n"
-                          "3.  Tap Scan QR and point the camera at this code.",
+                          "3.  Tap Scan laptop QR and point the camera at this code.",
                           f"Private, single-use code  ·  {seconds // 60}:{seconds % 60:02d} left",
                           ("New code", "new_qr"), ("Stop listening", "disconnect"))
         else:
@@ -215,7 +223,8 @@ class HomeView(ttk.Frame):
         self.expiry.configure(text=expiry)
         for button, spec in ((self.pair_button, primary), (self.secondary, secondary)):
             if spec:
-                button.configure(text=spec[0], command=self.actions[spec[1]])
+                self._pair_actions[button] = spec[1]
+                button.configure(text=spec[0])
                 if not button.winfo_manager():
                     button.pack(side=tk.LEFT, padx=(0, 8))
             else:
@@ -229,9 +238,7 @@ class HomeView(ttk.Frame):
         self.route_title.configure(text=MODE_NAMES[mode])
         paused = mode == Mode.PAUSED
         self.pause.configure(text="Resume" if paused else "Pause",
-                             state="normal" if paused or mode in ROUTES else "disabled",
-                             command=self.actions["toggle"] if paused else
-                             lambda: self.actions["set_mode"](Mode.PAUSED))
+                             state="normal" if paused or mode in ROUTES else "disabled")
         keyboard = "ready" if not reasons[Mode.PHONE_KEYBOARD] else "unavailable"
         mouse = "ready" if not reasons[Mode.PHONE_MOUSE] else "unavailable"
         self.readiness.configure(text=f"Keyboard   {keyboard}       Mouse   {mouse}")
@@ -246,5 +253,4 @@ class HomeView(ttk.Frame):
             primary = active or (mode not in ROUTES and route.value == cfg["default_mode"])
             button.configure(style="Primary.TButton" if primary else "Secondary.TButton",
                              state="disabled" if reasons[route] or mode == Mode.CONNECTING else "normal",
-                             text="Return here" if active else ROUTES[route],
-                             command=lambda r=route, a=active: self.actions["set_mode"](Mode.LAPTOP if a else r))
+                             text="Return here" if active else ROUTES[route])

@@ -25,6 +25,9 @@ import java.io.File
 class LayoutTest {
     private fun checkControls(view: View) {
         if (view.visibility != View.VISIBLE) return
+        if (view is CalibrationView) {
+            assertTrue("Calibration target collapsed", view.height >= 180 * view.resources.displayMetrics.density)
+        }
         if (view is TextView && view.isClickable && view.text.isNotBlank()) {
             val contentHeight = view.height - view.compoundPaddingTop - view.compoundPaddingBottom
             val layout = view.layout

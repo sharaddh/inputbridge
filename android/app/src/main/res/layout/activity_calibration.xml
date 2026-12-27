@@ -32,7 +32,8 @@
         <com.inputbridge.android.CalibrationView
             android:id="@+id/calibrationView"
             android:layout_width="match_parent"
-            android:layout_height="180dp"
+            android:layout_height="0dp"
+            android:minHeight="180dp"
             android:layout_weight="1"
             android:layout_marginTop="12dp"
             android:background="@drawable/bg_preview"

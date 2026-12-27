@@ -32,9 +32,8 @@ class ScrolledFrame(ttk.Frame):
         self.scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
         self.inner = ttk.Frame(self.canvas, style="TFrame")
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.configure(yscrollcommand=self._scrolled)
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.inner.bind("<Configure>", self._on_inner_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         top = self.winfo_toplevel()
@@ -44,6 +43,14 @@ class ScrolledFrame(ttk.Frame):
 
     def _on_palette(self, palette: Any) -> None:
         self.canvas.configure(bg=palette.bg)
+
+    def _scrolled(self, first: str, last: str) -> None:
+        if float(first) <= 0 and float(last) >= 1:
+            self.scrollbar.pack_forget()
+        else:
+            if not self.scrollbar.winfo_manager():
+                self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y, before=self.canvas)
+            self.scrollbar.set(first, last)
 
     def _on_inner_configure(self, event: Any) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))

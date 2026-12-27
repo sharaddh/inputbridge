@@ -78,6 +78,8 @@ class InputTest {
         val key = JSONObject().put("routeId", 7).put("kind", "key").put("vk", 65).put("action", "down")
         assertFalse(route.permits(key))
         assertTrue(Route(7, keyboard = true).permits(key))
+        assertFalse(Route(7, keyboard = true).permits(key.put("ctrl", "true")))
+        assertFalse(route.permits(point.put("routeId", 7).put("delta", 120).put("horizontal", 1)))
         assertFalse(Route().permits(key))
     }
 

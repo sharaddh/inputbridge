@@ -1,41 +1,35 @@
-# Security
+# Pairing and privacy
 
-Source of truth: `../InputBridge_PRD_SRS_TRD.md` (§8).
+Use matching 0.4 desktop and phone sources on a trusted Wi-Fi network or personal hotspot. Older 0.3 packages used a different pairing exchange that exposed a credential. Replace both applications, discard earlier codes and pair again.
 
-## Principles
+## Who can connect
 
-- InputBridge is sensitive (it controls input). Only forward when the user explicitly selects Phone mode; show a clear active indicator; allow immediate stop.
-- No keystroke content logging. No clipboard/screenshot collection. No cloud relay. No hidden remote control.
-- Recoverability beats features: default Laptop, emergency local return, fail closed on errors.
+The desktop binds to one selected private or link-local IPv4 address, normally TCP port 27123. The test harness uses loopback. The phone accepts canonical local IPv4 addresses in a version 3 QR. A local address alone never establishes trust.
 
-## MVP controls implemented
+- Keep the QR private. It contains a SHA-256 certificate fingerprint and a random 16-byte enrollment secret. Someone who copies a current code and can reach the listener could enroll first. Stop listening or create a fresh code if the screen was shared.
+- A code expires after five minutes and is consumed on successful approval. One phone can be enrolled. Enrollment alone leaves desktop input local.
+- Android requires TLS 1.2 or 1.3 and checks the leaf certificate’s validity dates and exact fingerprint for this connection. The QR supplies the trust anchor for the self-signed desktop certificate. The app does not change global trust settings.
+- Both sides authenticate pairing messages and derive the enrolled credential inside TLS. A new connection has a fresh random session ID. Post-approval messages use authenticated encryption, increasing sequence numbers and a timestamp tolerance of 30 seconds. See the [protocol](../protocol/README.md).
+- A wrong pin, rejected credential or invalid message cannot enable phone routing. An intercepted network may still reveal connection timing, volume and endpoint addresses or disrupt availability.
 
-1. QR-only pairing: Windows displays a QR with its LAN IP, port, and a one-time 128-bit HMAC key; the phone must physically see the screen to scan it.
-2. The QR key signs `pair_request`/`pair_approval` (protocol v1). Later messages use protocol v2 AES-256-GCM with key `SHA-256("inputbridge-aead-v2" + QR token)`.
-3. **New QR** rotates the key and invalidates the previous phone link; **Forget laptop** clears it on Android.
-4. Sequence numbers, timestamps, and replay rejection (`MAX_CLOCK_SKEW_MS`, seen-sequence cache) on both sides.
-5. Message size limit (64 KiB) and Android input event rate limit (500 events/s).
-6. Status-only logs; no key content, clipboard, or screenshots.
-7. Versioned protocol with strict validation and rejection of malformed messages.
-8. Windows watchdog and emergency `Ctrl+Alt+F12` local-return path.
+## Storage and revocation
 
-## Production gaps
+| Device | Pairing storage |
+| --- | --- |
+| Windows | Current-user DPAPI protects the desktop private key, certificate and credential in `~/.inputbridge/pairing.bin`. |
+| Linux | Secret Service stores the same material. `~/.inputbridge/pairing.id` holds a random lookup ID. A new pairing is session-only if saving fails. |
+| Android | An Android Keystore key seals the endpoint, pin and enrolled credential in private preferences. App backup is disabled. |
 
-- **No TLS or production key management.** Protocol v2 encrypts post-pairing traffic, but the QR is still a bearer credential and there is no device identity registry, certificate validation, or secure key storage guarantee. MVP is for a trusted local network only.
-- The QR is shown openly on the desktop; anyone who can see/photograph it during the session can pair until the key is rotated.
-- Revocation is local-only; no device management UI or multi-device identity registry.
-- Android Accessibility/IME permissions are powerful and must be explained carefully before enabling.
-- No independent security audit or penetration test.
-- Release APK uses a self-signed local evaluation certificate, not a production signing key.
+**Disconnect** ends control and preserves saved access. **Forget phone** on the desktop invalidates its credential. **Forget laptop** on Android removes its local copy. Forget on both devices when retiring a pairing. If a Linux keyring is locked during removal, the app deletes the lookup ID and warns that an orphaned keyring item may need manual removal. If a device or account is compromised, revoke on the other device as well.
 
-## Threat model notes
+## What the apps can do
 
-A local-network attacker can observe traffic metadata but cannot forge or read protocol v2 messages without the QR-derived key. Captured messages cannot be replayed because sequence/timestamp are AEAD-bound and tracked. Someone who photographs the QR can pair until the user rotates it with **New QR**. Losing Windows emergency availability is mitigated by default Laptop mode and fail-closed watchdogs, but secure desktop/UAC is out of scope.
+Windows hooks observe input to detect switches. Linux takes input only through focused windows. A route starts after an explicit switch and a matching Android acknowledgment. The Android IME can act on the focused editor. Accessibility enables gestures, Back, Home and recent apps. The primary pointer is a non-touchable accessibility overlay. Drawing over other apps is an optional fallback.
 
-## Implementation rules
+Text, shortcuts and pointer coordinates are sensitive. InputBridge sends them only for the active route. Copy and paste operate inside the Android editor using the phone clipboard. There is no clipboard replication, screenshot upload or cloud relay. Diagnostic logs omit input contents, QR payloads and credentials. Desktop logs may include the local network address. Review any exported file before sharing.
 
-- Never accept an input session without a valid QR-derived signature.
-- On disconnect/session end, restore local routing and release held actions where supported.
-- Keep protocol versioned; reject unknown/malformed messages aggressively.
-- Keep diagnostics free of input content.
-- Keep protocol v2 mandatory for input/control messages; do not reintroduce plaintext signed input envelopes.
+Return with Caps Lock while controlling the phone. Windows also reserves Ctrl + Alt + F12 as an emergency return. On Linux, leaving the control window returns input. A secured phone turning its screen off closes the session. Operating systems may intercept shortcuts, and already dispatched actions cannot always be cancelled.
+
+## Limits
+
+The apps rely on trustworthy endpoints and OS permission enforcement. A compromised account or paired computer can misuse its privileges. The automated checks cover normal pairing, pin mismatch, replay rejection, timeouts, input permissions and recovery. They do not constitute an independent security audit. Test on the intended hardware before distribution. Keep release keystores and signing passwords outside version control.

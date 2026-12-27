@@ -2,12 +2,12 @@
 
 Use a Windows or Linux computer’s keyboard and mouse on an Android phone over local Wi-Fi. Select the keyboard, mouse or both. Connecting and reconnecting always leave input on the computer until you explicitly switch.
 
-**0.4.0 source tree** · Build both sides from the same revision. The archived 0.3 packages use an incompatible pairing protocol that exposed the pairing credential. Do not reuse those packages or codes. This checkout contains no new distribution builds.
+**InputBridge 0.4.0** · The local Windows, Linux and Android packages are in `release/0.4.0/`. Follow the [quick start](release/0.4.0/README.txt) or use the source instructions below. The archived 0.3 packages use an incompatible pairing protocol that exposed the pairing credential. Use 0.4.0 on both devices and scan a fresh code.
 
 ## Setup
 
-1. Start the desktop app using the instructions below. Connect both devices to a trusted Wi-Fi network or phone hotspot that allows devices to communicate.
-2. Build and install the Android companion. Tap **Scan laptop QR** and grant camera and local network access when prompted. Scan the private code on the computer within five minutes.
+1. Start the desktop app. Connect both devices to a trusted Wi-Fi network or phone hotspot that allows devices to communicate.
+2. Install the Android companion. Tap **Scan laptop QR** and grant camera and local network access when prompted. Scan the private code on the computer within five minutes.
 3. For mouse control, enable **InputBridge** under Android Accessibility. For typing, enable and select the **InputBridge keyboard**. Enable both for all shortcuts. Use the keyboard’s switch button to return to your usual keyboard.
 4. Once the desktop reports readiness, choose **Keyboard + mouse**, **Keyboard only** or **Mouse only**. The default switch shortcut is **Shift + Caps Lock**.
 5. Press **Caps Lock** while controlling the phone to return. **Ctrl + Alt + F12** is the Windows emergency return. Linux users can also leave the control window.
@@ -23,7 +23,7 @@ $env:PYTHONPATH = "$PWD\windows\src"
 .\.venv\Scripts\python.exe -m inputbridge.app
 ```
 
-See [Windows setup and packaging](windows/README.md) for the tray, shortcut behavior and how to build a standalone folder later.
+See [Windows setup and packaging](windows/README.md) for the tray, shortcut behavior and build options.
 
 ### Linux
 
@@ -72,6 +72,7 @@ Copy and paste use the phone clipboard. Clipboard contents never sync between de
 
 - Select the computer’s Wi-Fi address on Home if a VPN or another adapter appears first. The desktop listens on that one local IPv4 address, normally TCP port 27123. If needed, allow the app through the private-network firewall. Avoid guest networks that isolate clients.
 - After an interruption, the phone retries with the saved identity. Use **Reconnect to laptop** after an intentional disconnect and **Start listening** on the computer if needed. Pair again if the computer’s address changed or either device forgot the pairing.
+- Pause returns input locally. Resume requests the same devices again. Switching away from the InputBridge keyboard during a typing session ends the connection. Select it again before reconnecting.
 - New installations allow up to 120 position updates per second. Both devices cap the rate. A lower existing preference is preserved. Set both limits to 120 Hz for the highest rate or lower the limit if the network struggles.
 - Desktop Diagnostics shows measured movement rate and acknowledgment round trips. Phone diagnostics shows display callback delay. Neither measures end-to-end cursor latency. Network scheduling, screen refresh and gesture dispatch take time.
 - The arrow tip, or the center of a dot or crosshair, marks the tap. Use phone Settings to align the hotspot or reset calibration. Enable desktop pointer overrides only if you want the computer’s style, buttons and scroll settings for this route.
@@ -82,4 +83,4 @@ Copy and paste use the phone clipboard. Clipboard contents never sync between de
 - [Pairing, privacy and security limits](docs/SECURITY.md)
 - [Wire protocol](protocol/README.md)
 - [Checks and on-device test plan](docs/TEST_PLAN.md)
-- [Static landing page](landing-page/README.md)
+- [Static landing page and download preview](landing-page/README.md)

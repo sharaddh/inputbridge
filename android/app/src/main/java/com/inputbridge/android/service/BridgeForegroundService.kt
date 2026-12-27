@@ -10,12 +10,20 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.inputbridge.android.MainActivity
 import com.inputbridge.android.R
 
 class BridgeForegroundService : Service() {
+    private var owner = -1L
+    private val keyboard = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = BridgeRuntime.keyboardChanged()
+    }
     private val listener: (BridgeRuntime.Status) -> Unit = { state ->
         if (state.link == BridgeRuntime.LinkState.STOPPED) {
             stopSelf()
@@ -45,10 +53,14 @@ class BridgeForegroundService : Service() {
         startForeground(NOTIFICATION_ID, notification(BridgeRuntime.status))
         ContextCompat.registerReceiver(this, screen, IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED)
+        contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD), false, keyboard,
+        )
         BridgeRuntime.addListener(listener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.hasExtra(EXTRA_OWNER) == true) owner = intent.getLongExtra(EXTRA_OWNER, -1L)
         if (intent?.action == ACTION_STOP) BridgeRuntime.stopClient()
         if (BridgeRuntime.status.link == BridgeRuntime.LinkState.STOPPED) stopSelf(startId)
         return START_NOT_STICKY
@@ -59,7 +71,8 @@ class BridgeForegroundService : Service() {
     override fun onDestroy() {
         BridgeRuntime.removeListener(listener)
         unregisterReceiver(screen)
-        if (BridgeRuntime.status.link != BridgeRuntime.LinkState.STOPPED) BridgeRuntime.stopClient()
+        contentResolver.unregisterContentObserver(keyboard)
+        BridgeRuntime.serviceStopped(owner)
         super.onDestroy()
     }
 
@@ -90,9 +103,11 @@ class BridgeForegroundService : Service() {
         private const val CHANNEL_ID = "inputbridge"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_STOP = "com.inputbridge.android.DISCONNECT"
+        private const val EXTRA_OWNER = "com.inputbridge.android.SESSION"
 
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, BridgeForegroundService::class.java))
+        fun start(context: Context, owner: Long) {
+            val intent = Intent(context, BridgeForegroundService::class.java).putExtra(EXTRA_OWNER, owner)
+            ContextCompat.startForegroundService(context, intent)
         }
     }
 }

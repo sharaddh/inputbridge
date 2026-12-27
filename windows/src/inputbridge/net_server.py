@@ -175,10 +175,15 @@ class BridgeServer:
 
     def _accept(self, server: socket.socket) -> None:
         try:
-            while self._listener is server:
-                if not self.enrolled and not self.qr_remaining:
-                    self._status("QR expired. Create a new code to pair.")
-                    break
+            while True:
+                with self._lock:
+                    if self._listener is not server:
+                        break
+                    # Enrollment replaces the QR secret with a saved credential.
+                    # Inspect both states in the same snapshot.
+                    if not self.enrolled and not self.qr_remaining:
+                        self._status("QR expired. Create a new code to pair.")
+                        break
                 try:
                     raw, address = server.accept()
                 except TimeoutError:
@@ -187,7 +192,7 @@ class BridgeServer:
                     raw.close()
                     continue
                 with self._lock:
-                    if self._listener is not server or len(self._candidates) >= 4:
+                    if self._listener is not server or self.connected or len(self._candidates) >= 4:
                         raw.close()
                         continue
                     try:
@@ -217,6 +222,7 @@ class BridgeServer:
             token = self._token
             result = verify(obj, token, link.session)
             if (not result.ok or obj["type"] != "pair_request" or obj["seq"] != 1
+                    or type(obj["payload"].get("protocol")) is not int
                     or obj["payload"] != {"protocol": QR_VERSION}
                     or not (self.enrolled or self.qr_remaining)):
                 code = "clock" if result.reason == "stale timestamp" else "rescan"

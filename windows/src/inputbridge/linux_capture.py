@@ -4,7 +4,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from inputbridge.capture import Capture
+from inputbridge.capture import Capture, VK_CAPITAL
 
 
 _KEYSYM = {
@@ -39,7 +39,14 @@ class LinuxCapture(Capture):
         self._physical: dict[int, int] = {}
         self._bindings_ui: list[tuple[str, str]] = []
         self._focus_check: str | None = None
+        self._pending_release: tuple[int, int, str] | None = None
+        self._caps_before_switch: bool | None = None
         self._altgr = False
+
+    def set_routing(self, keyboard: bool, mouse: bool, route_id: int = 0) -> None:
+        if not keyboard and not mouse:
+            self._caps_before_switch = None
+        super().set_routing(keyboard, mouse, route_id)
 
     def start(self) -> None:
         if self.running:
@@ -61,6 +68,7 @@ class LinuxCapture(Capture):
         self._reset_keys()
 
     def _reset_keys(self) -> None:
+        self._finish_release(cancel=True)
         self._physical.clear()
         self._owners.clear()
         self._modifiers.clear()
@@ -96,10 +104,25 @@ class LinuxCapture(Capture):
         # are harmless. Ignore a local event even if it arrives in that gap.
         if self._route != self._shown or event.widget.winfo_toplevel() is not (self.surface or self.root):
             return None
+        # X11 can auto-repeat as a release and press with identical keycode
+        # and timestamp. Preserve the original owner and mark the new press
+        # as repeat, so holding Ctrl+V won't repeatedly paste on Android.
+        pending = self._pending_release
+        if pending:
+            self._finish_release(cancel=pending[:2] == (event.keycode, event.time))
         if event.keysym == "ISO_Level3_Shift":
             self._altgr = True
         vk = self._physical.setdefault(event.keycode, virtual_key(event.keysym))
         text = event.char or ""
+        local_caps = vk == VK_CAPITAL and not any(self.routing()) and vk not in self._shortcuts_down
+        locked = bool(event.state & 0x02)
+        # Tk consumes the shortcut but X11 still toggles the local lock bit.
+        # Retain the case the user had before the switch, including Shift.
+        if (self._route[0] and self._caps_before_switch is not None and locked != self._caps_before_switch
+                and not self._altgr and len(text) == 1 and text.isalpha()):
+            swapped = text.swapcase()
+            if len(swapped) == 1:
+                text = swapped
         if self._altgr and text:
             self._modifiers.add(0xA2)
             try:
@@ -109,12 +132,31 @@ class LinuxCapture(Capture):
                     self._modifiers.discard(0xA2)
         else:
             handled = self._process_key(vk, True, text=text)
+        if local_caps and handled:
+            self._caps_before_switch = locked
         return "break" if handled else None
 
     def _release(self, event: tk.Event) -> str | None:
         if self.surface is not None and event.widget.winfo_toplevel() is not self.surface:
             return None
-        vk = self._physical.pop(event.keycode, None)
+        self._finish_release()
+        vk = self._physical.get(event.keycode)
+        if event.time and vk is not None and (vk in self._shortcuts_down or self._owners.get(vk) is not None):
+            timer = self.root.after_idle(self._finish_release)
+            self._pending_release = event.keycode, event.time, timer
+            return "break"
+        return self._release_key(event.keycode)
+
+    def _finish_release(self, cancel: bool = False) -> None:
+        if self._pending_release:
+            code, _, timer = self._pending_release
+            self._pending_release = None
+            self.root.after_cancel(timer)
+            if not cancel:
+                self._release_key(code)
+
+    def _release_key(self, code: int) -> str | None:
+        vk = self._physical.pop(code, None)
         if vk is None:
             return None
         if vk == 0xA5:
@@ -130,6 +172,7 @@ class LinuxCapture(Capture):
                 "y": min(1.0, max(0.0, y / max(1, widget.winfo_height() - 1)))}
 
     def _pointer(self, event: tk.Event) -> str:
+        self._finish_release()
         _, mouse, route_id = self._route
         if not mouse or self._route != self._shown or event.widget.winfo_toplevel() is not self.surface:
             return "break"

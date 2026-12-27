@@ -13,7 +13,13 @@ linux/build/
 linux/dist/
 .venv/
 landing-page/downloads/
+landing-page/build/
 
 release/inputbridge-release.jks
 release/InputBridge-Windows/
 release/InputBridge-Android/*.apk
+release/*/InputBridge-*-Android.apk
+release/*/InputBridge-*-Windows-*.exe
+release/*/InputBridge-*-Linux-*
+release/*/InputBridge-*-All.zip
+release/*/InputBridge-*-All.zip.sha256

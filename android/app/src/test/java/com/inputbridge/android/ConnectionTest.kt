@@ -76,6 +76,13 @@ class ConnectionTest {
         }
     }
 
+    @Test fun invalidEncodingAndStringClockValuesAreRejected() {
+        val frame = FrameReader(ByteArrayInputStream(byteArrayOf(0xC3.toByte(), 0x28, 10)))
+        assertThrows(java.nio.charset.CharacterCodingException::class.java) { frame.read() }
+        val badTime = JSONObject().put("tSendMonoNs", "20").put("tCaptureMonoNs", 15)
+        assertThrows(IllegalArgumentException::class.java) { InputTiming().deadlineNs(badTime, 30L) }
+    }
+
     @Test fun authenticatedFramesAreBoundToTheSessionAndSequence() {
         val payload = JSONObject().put("text", "Test / नमस्ते")
         val line = Protocol.encodeLine(Protocol.makeMessage("input", payload, session, 1, key))

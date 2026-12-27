@@ -85,6 +85,16 @@ h3 { font-size: 24px; letter-spacing: -.04em; line-height: 1.23; margin: 25px 0 
 .setup, .questions { background: #fff; border-block: 1px solid #e6ebf4 }
 .section-title { display: flex; justify-content: space-between; align-items: end; gap: 28px }
 .section-title p { max-width: 445px }
+.downloads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 36px }
+.downloads a {
+  display: flex; justify-content: space-between; padding: 21px 24px; color: white;
+  background: var(--blue); border-radius: 13px; font-size: 21px; font-weight: 650;
+}
+.downloads a:hover { background: #1546d2 }
+.downloads small { display: block; margin-top: 6px; font-size: 14px; font-weight: 400 }
+.download-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 16px }
+.download-notes p { margin-right: auto }
+.download-notes a { font-size: 14px; font-weight: 600; color: #1b4bd6; text-decoration: underline; text-underline-offset: 3px }
 .steps { display: grid; list-style: none; grid-template-columns: repeat(3, 1fr); gap: 5%; margin-top: 60px; counter-reset: steps }
 .steps li { border-top: 1px solid var(--line); padding-top: 30px; position: relative; counter-increment: steps }
 .steps li::before { content: "0" counter(steps); font: 15px var(--mono); position: absolute; top: 34px; right: 2px; color: #596780 }
@@ -124,6 +134,9 @@ footer .wordmark { margin-right: auto; font-size: 21px }
   .overline, .actions, .local { justify-content: center }
   .demo { width: min(100%, 570px); margin-inline: auto }
   .section-title { gap: 16px }
+  .downloads { grid-template-columns: 1fr; gap: 10px; margin-top: 24px }
+  .downloads a { padding: 15px 20px; font-size: 19px }
+  .download-notes p { width: 100% }
   .section-title p, .shortcuts p:not(.eyebrow) { margin-left: 0 }
   .steps { margin-top: 34px; gap: 28px }
   .steps li { padding: 22px 0 0 55px }
