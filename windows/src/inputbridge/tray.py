@@ -51,6 +51,7 @@ user32.DefWindowProcW.restype = LRESULT
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 user32.RegisterClassW.restype = wt.ATOM
+user32.UnregisterClassW.argtypes = [wt.LPCWSTR, wt.HINSTANCE]
 user32.CreateWindowExW.argtypes = [
     wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -67,7 +68,18 @@ user32.TranslateMessage.restype = wt.BOOL
 user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
 user32.DispatchMessageW.restype = LRESULT
 user32.CreatePopupMenu.restype = wt.HMENU
+user32.LoadIconW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+user32.LoadIconW.restype = wt.HICON
+user32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+user32.DestroyMenu.argtypes = [wt.HMENU]
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.TrackPopupMenu.argtypes = [
+    wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, ctypes.c_void_p,
+]
 user32.TrackPopupMenu.restype = wt.UINT
+user32.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]
+user32.RegisterWindowMessageW.restype = wt.UINT
 shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.c_void_p]
 shell32.Shell_NotifyIconW.restype = wt.BOOL
 
@@ -77,6 +89,7 @@ NIM_DELETE = 2
 NIF_MESSAGE = 0x1
 NIF_ICON = 0x2
 NIF_TIP = 0x4
+NIF_INFO = 0x10
 WM_APP_TRAY = 0x8001
 WM_RBUTTONUP = 0x0205
 WM_LBUTTONDBLCLK = 0x0203
@@ -107,10 +120,12 @@ class TrayIcon:
         self._thread: Optional[threading.Thread] = None
         self._hwnd: Optional[int] = None
         self._tip = "InputBridge: Laptop"
+        self._visible = False
+        self._taskbar = user32.RegisterWindowMessageW("TaskbarCreated")
 
     @property
     def running(self) -> bool:
-        return self._ready.is_set() and self._thread is not None and self._thread.is_alive()
+        return self._visible and self._thread is not None and self._thread.is_alive()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -120,6 +135,8 @@ class TrayIcon:
         self._thread = threading.Thread(target=self._run, name="tray", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=5)
+        if not self.running and self.on_status:
+            self.on_status("Tray unavailable. The main window will stay visible.")
 
     def set_tip(self, text: str) -> None:
         self._tip = text[:127]
@@ -129,11 +146,20 @@ class TrayIcon:
         nid.uFlags = NIF_TIP
         shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
 
+    def notify(self, message: str) -> None:
+        if self.running:
+            nid = self._make_nid()
+            nid.uFlags = NIF_INFO
+            nid.szInfoTitle = "InputBridge"
+            nid.szInfo = message[:255]
+            nid.dwInfoFlags = 1
+            shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+
     def stop(self) -> None:
         self._stop.set()
         if self._hwnd:
             try:
-                user32.PostMessageW(self._hwnd, 0x0010, 0, 0)
+                user32.PostMessageW(self._hwnd, 0x0012, 0, 0)
             except OSError:
                 pass
         if self._thread:
@@ -160,15 +186,18 @@ class TrayIcon:
         wc.lpfnWndProc = ctypes.cast(wnd_proc, ctypes.c_void_p).value
         wc.hInstance = hinst
         wc.lpszClassName = "InputBridgeTrayWndClass"
-        user32.RegisterClassW(ctypes.byref(wc))
+        if not user32.RegisterClassW(ctypes.byref(wc)):
+            self._ready.set()
+            return
         self._hwnd = user32.CreateWindowExW(
             0, "InputBridgeTrayWndClass", "InputBridge", 0, 0, 0, 0, 0, 0, 0, hinst, None
         )
         if not self._hwnd:
+            user32.UnregisterClassW(wc.lpszClassName, hinst)
             self._ready.set()
             return
         user32.ShowWindow(self._hwnd, 0)
-        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._make_nid()))
+        self._visible = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._make_nid())))
         self._ready.set()
 
         msg = wt.MSG()
@@ -179,18 +208,28 @@ class TrayIcon:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
+        self._visible = False
         shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._make_nid()))
         user32.DestroyWindow(self._hwnd)
+        user32.UnregisterClassW(wc.lpszClassName, hinst)
         self._hwnd = None
 
     def _wnd_proc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == WM_APP_TRAY:
-            if lparam in (WM_RBUTTONUP, WM_LBUTTONDBLCLK):
+            if lparam == WM_LBUTTONDBLCLK:
+                self.on_command("open")
+            elif lparam == WM_RBUTTONUP:
                 self._show_menu()
+            return 0
+        if self._taskbar and msg == self._taskbar:
+            self._visible = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._make_nid())))
+            return 0
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def _show_menu(self) -> None:
         hmenu = user32.CreatePopupMenu()
+        if not hmenu:
+            return
         for cmd, label in MENU_ITEMS:
             if label is None:
                 user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)

@@ -1,9 +1,4 @@
-"""InputBridge wire protocol v2.
-
-JSON lines over TCP. Pairing messages remain HMAC-signed v1 envelopes derived
-from the QR token. All other messages use AES-256-GCM with a key derived from
-the same token, providing confidentiality, integrity and replay metadata.
-"""
+"""Bounded JSON frames inside the pinned TLS connection."""
 from __future__ import annotations
 
 import base64
@@ -11,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -23,8 +19,9 @@ LEGACY_PROTOCOL_VERSION = 1
 AEAD_NAME = "AES-256-GCM"
 DEFAULT_PORT = 27123
 MAX_MESSAGE_BYTES = 64 * 1024
-HEARTBEAT_INTERVAL = 2.0
-HEARTBEAT_TIMEOUT = 15.0
+HEARTBEAT_INTERVAL = 1.0
+HEARTBEAT_TIMEOUT = 5.0
+HANDSHAKE_TIMEOUT = 4.0
 CAPABILITIES_REFRESH_INTERVAL = 5.0
 MAX_CLOCK_SKEW_MS = 30_000
 IV_BYTES = 12
@@ -37,16 +34,15 @@ class ProtocolError(ValueError):
     pass
 
 
-def pairing_token(code: str) -> bytes:
-    return hashlib.sha256(("inputbridge-pair:" + code.strip()).encode("utf-8")).digest()
-
-
 def new_session_id() -> str:
     return secrets.token_hex(16)
 
 
-def new_pairing_secret() -> str:
-    return secrets.token_hex(32)
+def enrolled_credential(secret: bytes, challenge: str) -> bytes:
+    """Consume a QR secret once. The random challenge is exchanged inside TLS."""
+    if len(secret) != 16 or not re.fullmatch(r"[0-9a-f]{32}", challenge):
+        raise ProtocolError("invalid enrollment")
+    return hmac.digest(secret, b"InputBridge enrollment v3\0" + challenge.encode("ascii"), "sha256")
 
 
 def derive_key(token: bytes) -> bytes:
@@ -55,7 +51,7 @@ def derive_key(token: bytes) -> bytes:
 
 def canonical_bytes(obj: Dict[str, Any]) -> bytes:
     return json.dumps(
-        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     ).encode("utf-8")
 
 
@@ -74,7 +70,7 @@ def _b64d(text: str) -> bytes:
     if not isinstance(text, str) or not text:
         raise ProtocolError("invalid base64")
     try:
-        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        return base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
     except Exception as exc:
         raise ProtocolError("invalid base64") from exc
 
@@ -90,7 +86,9 @@ def make_message(
     seq: int,
     token: Optional[bytes],
 ) -> Dict[str, Any]:
-    plain = token is None or msg_type in UNSIGNED_TYPES or msg_type in PAIRING_TYPES
+    plain = msg_type in UNSIGNED_TYPES or msg_type in PAIRING_TYPES
+    if not token and msg_type not in UNSIGNED_TYPES:
+        raise ProtocolError("missing key")
     obj: Dict[str, Any] = {
         "v": LEGACY_PROTOCOL_VERSION if plain else PROTOCOL_VERSION,
         "type": msg_type,
@@ -130,30 +128,50 @@ def encode_line(obj: Dict[str, Any]) -> bytes:
 def _validate_inner(obj: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         raise ProtocolError("envelope must be an object")
-    if not isinstance(obj.get("type"), str) or not obj["type"]:
+    if not isinstance(obj.get("type"), str) or not re.fullmatch(r"[a-z_]{1,32}", obj["type"]):
         raise ProtocolError("missing message type")
-    if not isinstance(obj.get("sessionId"), str) or not obj["sessionId"]:
-        raise ProtocolError("missing session id")
-    if not isinstance(obj.get("seq"), int) or obj["seq"] < 1:
+    if not isinstance(obj.get("sessionId"), str) or not re.fullmatch(r"[0-9a-f]{32}", obj["sessionId"]):
+        raise ProtocolError("invalid session id")
+    if type(obj.get("seq")) is not int or not 1 <= obj["seq"] <= 2**31 - 1:
         raise ProtocolError("invalid sequence")
-    if not isinstance(obj.get("ts"), int):
+    if type(obj.get("ts")) is not int or not 0 < obj["ts"] <= 2**63 - 1:
         raise ProtocolError("invalid timestamp")
     if not isinstance(obj.get("payload"), dict):
         raise ProtocolError("invalid payload")
     return obj
 
 
+def _load_object(data: bytes) -> Dict[str, Any]:
+    def reject_constant(_: str) -> None:
+        raise ProtocolError("invalid number")
+
+    def unique(items: list) -> dict:
+        result = dict(items)
+        if len(result) != len(items):
+            raise ProtocolError("duplicate field")
+        return result
+
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+    except (ValueError, RecursionError) as exc:
+        raise ProtocolError("invalid json") from exc
+    if not isinstance(value, dict):
+        raise ProtocolError("expected object")
+    return value
+
+
 def decode_line(data: bytes, token: Optional[bytes] = None) -> Dict[str, Any]:
     if len(data) > MAX_MESSAGE_BYTES:
         raise ProtocolError("message too large")
-    try:
-        obj = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ProtocolError("invalid json") from exc
-    if not isinstance(obj, dict):
-        raise ProtocolError("envelope must be an object")
+    obj = _load_object(data)
+    if not isinstance(obj.get("type"), str):
+        raise ProtocolError("invalid message type")
     version = obj.get("v")
+    if type(version) is not int:
+        raise ProtocolError("invalid version")
     if version == LEGACY_PROTOCOL_VERSION:
+        if obj.get("type") not in PAIRING_TYPES | UNSIGNED_TYPES:
+            raise ProtocolError("plaintext traffic rejected")
         return _validate_inner(obj)
     if version != PROTOCOL_VERSION:
         raise ProtocolError("unsupported protocol version")
@@ -161,6 +179,8 @@ def decode_line(data: bytes, token: Optional[bytes] = None) -> Dict[str, Any]:
         raise ProtocolError("encrypted message without key")
     if obj.get("enc") != AEAD_NAME:
         raise ProtocolError("unsupported cipher")
+    if obj.get("type") in PAIRING_TYPES | UNSIGNED_TYPES:
+        raise ProtocolError("unexpected handshake type")
     meta = {
         "v": PROTOCOL_VERSION,
         "type": obj.get("type"),
@@ -178,7 +198,7 @@ def decode_line(data: bytes, token: Optional[bytes] = None) -> Dict[str, Any]:
         payload_bytes = AESGCM(derive_key(token)).decrypt(
             iv, ciphertext, _aad_bytes(meta)
         )
-        payload = json.loads(payload_bytes.decode("utf-8"))
+        payload = _load_object(payload_bytes)
     except Exception as exc:
         raise ProtocolError("decryption failed") from exc
     if not isinstance(payload, dict):
@@ -209,7 +229,7 @@ def verify(
 ) -> VerificationResult:
     msg_type = obj["type"]
     if msg_type in UNSIGNED_TYPES:
-        return VerificationResult(True)
+        return VerificationResult(False, "unauthenticated control message")
     if token is None:
         return VerificationResult(False, "not paired")
     if expected_session is not None and obj["sessionId"] != expected_session:
@@ -220,8 +240,10 @@ def verify(
         return VerificationResult(False, "stale timestamp")
     if obj.get("v") == PROTOCOL_VERSION:
         return VerificationResult(True)
+    if obj.get("v") != LEGACY_PROTOCOL_VERSION or msg_type not in PAIRING_TYPES:
+        return VerificationResult(False, "unexpected plaintext message")
     supplied = obj.get("sig")
-    if not isinstance(supplied, str):
+    if not isinstance(supplied, str) or not re.fullmatch(r"[0-9a-f]{64}", supplied):
         return VerificationResult(False, "missing signature")
     clone = dict(obj)
     clone.pop("sig", None)

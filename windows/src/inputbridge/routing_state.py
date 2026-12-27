@@ -1,12 +1,9 @@
-"""Routing state machine (scaffold) matching TRD §7.5.
-
-No OS hooks here — pure logic for testing and later integration.
-"""
+"""Observable input destination. The controller serializes transitions."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, List, Optional
+from typing import Callable, List
 
 
 class RoutingMode(Enum):
@@ -28,11 +25,8 @@ class RoutingStateMachine:
         self._listeners.append(fn)
 
     def _emit(self) -> None:
-        for fn in list(self._listeners):
-            try:
-                fn(self.current)
-            except Exception:
-                pass
+        for fn in self._listeners.copy():
+            fn(self.current)
 
     def set_mode(self, mode: RoutingMode) -> None:
         if self.current == mode:
@@ -43,10 +37,3 @@ class RoutingStateMachine:
     def emergency_return_to_laptop(self) -> None:
         """Always safe local return."""
         self.set_mode(RoutingMode.LAPTOP)
-
-
-if __name__ == "__main__":
-    sm = RoutingStateMachine()
-    sm.add_listener(lambda m: print("mode ->", m.value))
-    sm.set_mode(RoutingMode.PHONE_BOTH)
-    sm.emergency_return_to_laptop()
