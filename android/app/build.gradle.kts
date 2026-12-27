@@ -38,8 +38,8 @@ android {
         applicationId = "com.inputbridge.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.3.1-fix"
+        versionCode = 5
+        versionName = "0.4.0"
     }
 
     buildTypes {
@@ -55,6 +55,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 dependencies {
@@ -62,4 +63,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.13.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
+    testImplementation("org.robolectric:robolectric:4.16.1")
 }
