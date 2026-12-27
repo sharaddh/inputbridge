@@ -1,322 +1,330 @@
-"""Routing controller: joins hooks, state machine, transport and watchdog."""
+"""Coordinate local capture, phone readiness and acknowledged route changes."""
 from __future__ import annotations
 
-import queue
+import statistics
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+from collections import deque
+from typing import Callable
 
-from inputbridge.hotkey import (
-    MOD_ALT,
-    MOD_CONTROL,
-    MOD_SHIFT,
-    VK_CAPITAL,
-    VK_F12,
-    HotkeyManager,
-)
-from inputbridge.input_capture import InputCapture
+from inputbridge.capture import Capture
 from inputbridge.net_server import BridgeServer
 from inputbridge.routing_state import RoutingMode, RoutingStateMachine
+from inputbridge.transport import MAX_INPUT_AGE_NS
 
 PHONE_MODES = {
     RoutingMode.PHONE_BOTH: (True, True),
     RoutingMode.PHONE_KEYBOARD: (True, False),
     RoutingMode.PHONE_MOUSE: (False, True),
 }
-DEFAULT_POINTER_INTERVAL = 1.0 / 60.0
-MOVE_MAX_AGE = 0.25
+DEFAULT_POINTER_INTERVAL = 1 / 120
+MODE_TIMEOUT = 1.5
+INPUT_CONFIRM_TIMEOUT_NS = 1_500_000_000
 
 
 class BridgeController:
     def __init__(
         self,
         client: BridgeServer,
-        on_mode: Optional[Callable[[RoutingMode], None]] = None,
-        on_status: Optional[Callable[[str], None]] = None,
-        on_capabilities: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_mode: Callable[[RoutingMode], None] | None = None,
+        on_status: Callable[[str], None] | None = None,
+        on_capabilities: Callable[[dict], None] | None = None,
         pointer_interval: float = DEFAULT_POINTER_INTERVAL,
+        capture_factory: Callable[..., Capture] | None = None,
     ) -> None:
         self.client = client
-        self.pointer_interval = 1.0 / max(1.0, min(120.0, 1.0 / pointer_interval))
+        self._configured_rate = round(1 / pointer_interval) if pointer_interval > 0 else 60
+        self.pointer_interval = 1 / max(1, min(120, self._configured_rate))
         self.sm = RoutingStateMachine()
         self.on_mode = on_mode
         self.on_status = on_status
         self.on_capabilities = on_capabilities
         self.desired_phone_mode = RoutingMode.PHONE_BOTH
-        self.capabilities: Dict[str, Any] = {}
+        self._paused_mode: RoutingMode | None = None
+        self.capabilities: dict = {}
+        self._preferences: dict | None = None
+        self._lock = threading.RLock()
         self._stop = threading.Event()
-        self._worker: Optional[threading.Thread] = None
-        self._watchdog: Optional[threading.Thread] = None
-        self.hotkeys = HotkeyManager()
-        self._last_tick = time.monotonic()
-        self._pending_move: Optional[Dict[str, Any]] = None
-        self._last_move_send = 0.0
-        self._last_sent_point: Optional[tuple[float, float]] = None
-        self._last_input_mono = 0.0
-        self._last_mode_reassert = 0.0
-        self._stats_lock = threading.Lock()
-        self._stats: Dict[str, float] = {
-            "moves_received": 0,
-            "moves_sent": 0,
-            "moves_coalesced": 0,
-            "moves_stale": 0,
-            "moves_unchanged": 0,
-            "events_sent": 0,
-            "max_queue_depth": 0,
-            "capture_to_send_ms": 0.0,
-            "ack_rtt_ms": 0.0,
-        }
-        self._connection_state = "disconnected"
-        self.capture = InputCapture(
-            on_toggle=self.toggle,
-            on_emergency=self.emergency,
-            on_error=self._status,
-        )
+        self._worker: threading.Thread | None = None
+        self._watchdog: threading.Thread | None = None
+        self._pending_mode: RoutingMode | None = None
+        self._mode_deadline = 0.0
+        self._route_id = 0
+        self._last_point: tuple[float, float] | None = None
+        self._unconfirmed_since: int | None = None
+        self._ack_samples: deque[float] = deque(maxlen=64)
+        self._move_times: deque[float] = deque(maxlen=240)
+        self._stats = {"moves_sent": 0, "moves_stale": 0, "moves_unchanged": 0,
+                       "events_sent": 0, "capture_to_send_ms": None}
+        if capture_factory is None:
+            from inputbridge.input_capture import InputCapture
+            capture_factory = InputCapture
+        self.capture = capture_factory(self.toggle, self.emergency, self._status)
         self.sm.add_listener(self._emit_mode)
         client.on_state = self._on_connection_state
         client.on_message = self._on_message
 
+    def configure(self, cfg: dict) -> None:
+        with self._lock:
+            self.capture.configure_shortcuts(cfg["toggle_shortcut_display"], cfg["emergency_shortcut_display"])
+            self.desired_phone_mode = RoutingMode(cfg["default_mode"])
+            self.client.timeout = cfg["connection_timeout"]
+            self._configured_rate = cfg["pointer_rate_hz"]
+            self._update_rate()
+            self._preferences = None
+            if cfg["override_phone"]:
+                self._preferences = {
+                    "scrollDirection": cfg["scroll_direction"], "scrollSensitivity": cfg["scroll_sensitivity"],
+                    "rightButtonAction": cfg["right_button_action"], "middleButtonAction": cfg["middle_button_action"],
+                    "cursorShape": cfg["cursor_shape"], "cursorSize": cfg["cursor_size"],
+                    "cursorFill": cfg["cursor_fill"], "cursorOutline": cfg["cursor_outline"],
+                    "cursorTrail": cfg["cursor_trail"], "clickRipple": cfg["click_ripple"],
+                }
+            if self.sm.current in PHONE_MODES:
+                self._request(self.sm.current)
+
+    def _update_rate(self) -> None:
+        limit = self.capabilities.get("pointerRateHz", 120)
+        if limit not in (30, 60, 120):
+            limit = 120
+        self.pointer_interval = 1 / max(1, min(self._configured_rate, limit))
+
     def _status(self, text: str) -> None:
         if self.on_status:
-            try:
-                self.on_status(text)
-            except Exception:
-                pass
+            self.on_status(text)
 
-    def metrics(self) -> Dict[str, Any]:
-        with self._stats_lock:
-            stats = dict(self._stats)
-        stats.update(self.capture.capture_stats())
-        stats["pointer_interval_ms"] = round(self.pointer_interval * 1000, 2)
-        return stats
-
-    def _count(self, key: str, amount: float = 1) -> None:
-        with self._stats_lock:
-            self._stats[key] = self._stats.get(key, 0) + amount
-
-    def _clear_pending_input(self) -> None:
-        self._pending_move = None
-        self._last_sent_point = None
-        self.capture.clear_pending_input()
+    def metrics(self) -> dict:
+        with self._lock:
+            now = time.monotonic()
+            return {
+                **self._stats, **self.capture.capture_stats(),
+                "pointer_interval_ms": round(self.pointer_interval * 1000, 2),
+                "moves_per_second": sum(t >= now - 1 for t in self._move_times),
+                "ack_rtt_ms": round(statistics.median(self._ack_samples), 2) if self._ack_samples else None,
+            }
 
     def _emit_mode(self, mode: RoutingMode) -> None:
         if self.on_mode:
-            try:
-                self.on_mode(mode)
-            except Exception:
-                pass
-        self._status(f"Mode: {mode.value}")
+            self.on_mode(mode)
 
     def start(self) -> None:
-        self.capture.start()
-        try:
-            self.hotkeys.register(MOD_SHIFT, VK_CAPITAL, self.toggle)
-            self.hotkeys.register(MOD_CONTROL | MOD_ALT, VK_F12, self.emergency)
-            self.capture.hotkeys_active = True
-            self._status("Global hotkeys registered")
-        except (OSError, RuntimeError) as exc:
-            self.hotkeys.unregister_all()
-            self.capture.hotkeys_active = False
-            self._status(f"Global hotkeys in use; using hook fallback ({exc})")
+        if self._worker and self._worker.is_alive():
+            return
         self._stop.clear()
+        self.capture.start()
         self._worker = threading.Thread(target=self._run, name="input-forward", daemon=True)
         self._worker.start()
         self._watchdog = threading.Thread(target=self._watch, name="safety-watchdog", daemon=True)
         self._watchdog.start()
-        self._last_tick = time.monotonic()
 
     def stop(self) -> None:
         self._stop.set()
-        self.hotkeys.stop()
-        self.capture.hotkeys_active = False
         self.emergency()
         self.capture.stop()
-        if self._worker:
-            self._worker.join(timeout=2)
-        if self._watchdog:
-            self._watchdog.join(timeout=2)
-        self._worker = None
-        self._watchdog = None
+        for thread in (self._worker, self._watchdog):
+            if thread:
+                thread.join(timeout=2)
 
-    def _active_routing(self) -> tuple[bool, bool]:
-        return PHONE_MODES.get(self.sm.current, (False, False))
+    def unavailable_reason(self, mode: RoutingMode) -> str:
+        if not self.client.paired:
+            return "Connect the phone before switching."
+        if (not self.capture.running or self._stop.is_set()
+                or (self._worker is not None and not self._worker.is_alive())):
+            return "Input capture is unavailable. Restart InputBridge."
+        if not self.capabilities:
+            return "Checking phone setup…"
+        if self.capabilities.get("locked") is True:
+            return "Unlock the phone to switch input."
+        kb, mouse = PHONE_MODES[mode]
+        if mouse and self.capabilities.get("pointerMove") is not True:
+            return "Enable InputBridge accessibility on the phone to use the mouse."
+        if kb and self.capabilities.get("ime") is not True:
+            return "Select the InputBridge keyboard on the phone to enable typing."
+        return ""
 
-    def _apply_routing(self, silent: bool = False) -> None:
-        kb, ms = self._active_routing()
-        self.capture.set_routing(kb, ms)
-        self.client.send(
-            "mode",
-            {
-                "mode": self.sm.current.value,
-                "keyboard": kb,
-                "mouse": ms,
-                "silent": silent,
-            },
-        )
+    def _reset_capture(self) -> None:
+        self.capture.set_routing(False, False)
+        self._pending_mode = None
+        self._route_id += 1
+        self._last_point = None
+        self._unconfirmed_since = None
+        self.capture.clear_pending_input()
+
+    def _local(self, mode: RoutingMode, notify: bool = True) -> None:
+        if mode == RoutingMode.PAUSED:
+            if self.sm.current in PHONE_MODES:
+                self._paused_mode = self.sm.current
+        else:
+            self._paused_mode = None
+        self._reset_capture()
+        self.sm.set_mode(mode)
+        if notify and self.client.paired:
+            if not self.client.send("mode", {
+                "mode": mode.value, "keyboard": False, "mouse": False, "routeId": self._route_id,
+            }):
+                self.client.abort()
+
+    def _request(self, mode: RoutingMode) -> None:
+        reason = self.unavailable_reason(mode)
+        if reason:
+            self._status(reason)
+            return
+        # Suppression starts only after the phone has applied this exact route.
+        self._reset_capture()
+        kb, mouse = PHONE_MODES[mode]
+        self._pending_mode = mode
+        self._mode_deadline = time.monotonic() + MODE_TIMEOUT
+        self.sm.set_mode(RoutingMode.CONNECTING)
+        request = {"mode": mode.value, "keyboard": kb, "mouse": mouse, "routeId": self._route_id}
+        if mouse:
+            request["pointerRateHz"] = self._configured_rate
+            if self._preferences:
+                request["preferences"] = self._preferences
+        if not self.client.send("mode", request):
+            self._local(RoutingMode.LAPTOP)
+            self._status("Switch failed. Local input restored.")
 
     def set_mode(self, mode: RoutingMode) -> None:
-        if mode in PHONE_MODES:
-            self.desired_phone_mode = mode
-            if not self.capture.running:
-                self._status("Input hooks not running; cannot enable phone mode")
-                return
-            if not self.client.connected or not self.client.paired:
-                self.sm.set_mode(RoutingMode.CONNECTING)
-                self._status("Phone not paired/connected; waiting for link")
-            else:
-                self.sm.set_mode(mode)
-                self._apply_routing()
-        else:
-            self.sm.set_mode(mode)
-            self.capture.set_routing(False, False)
-            self.client.send("mode", {"mode": mode.value, "keyboard": False, "mouse": False})
-            if mode == RoutingMode.LAPTOP:
-                self.client.send("release_all", {"reason": "laptop-mode"})
+        with self._lock:
+            if mode in PHONE_MODES:
+                if mode != self.sm.current:
+                    self._request(mode)
+            elif mode in (RoutingMode.LAPTOP, RoutingMode.PAUSED):
+                self._local(mode)
 
     def toggle(self) -> None:
-        if self.sm.current in PHONE_MODES:
-            self.set_mode(RoutingMode.LAPTOP)
-        else:
-            self.set_mode(self.desired_phone_mode)
+        with self._lock:
+            if self.sm.current in PHONE_MODES or self._pending_mode:
+                self._local(RoutingMode.LAPTOP)
+            elif self.sm.current == RoutingMode.PAUSED:
+                self._request(self._paused_mode or self.desired_phone_mode)
+            else:
+                self._request(self.desired_phone_mode)
 
     def emergency(self) -> None:
-        was_phone_mode = self.sm.current in PHONE_MODES
-        self._clear_pending_input()
-        self.sm.emergency_return_to_laptop()
-        self.capture.set_routing(False, False)
-        if was_phone_mode:
-            self.client.send("release_all", {"reason": "emergency"})
-            self._status("Emergency return: local input restored")
+        with self._lock:
+            active = self.sm.current != RoutingMode.LAPTOP
+            self._local(RoutingMode.LAPTOP, notify=active)
+            if active:
+                self._status("Emergency return. Local input restored.")
 
     def _on_connection_state(self, state: str) -> None:
-        self._connection_state = state
-        if state == "disconnected":
-            self._clear_pending_input()
-            if self.sm.current in PHONE_MODES or self.sm.current == RoutingMode.CONNECTING:
-                self.sm.set_mode(RoutingMode.ERROR_SAFE)
-                self._status("Phone disconnected; returning to Laptop")
-                time.sleep(0.05)
-                self.sm.set_mode(RoutingMode.LAPTOP)
-            self.capture.set_routing(False, False)
-        elif state == "connected":
-            if self.sm.current == RoutingMode.CONNECTING:
-                self.set_mode(self.desired_phone_mode)
-            elif self.sm.current in PHONE_MODES:
-                self._apply_routing()
+        with self._lock:
+            if state in ("disconnected", "connected"):
+                self._local(RoutingMode.LAPTOP, notify=False)
+                self._ack_samples.clear()
+                self._move_times.clear()
+                self._stats["capture_to_send_ms"] = None
+                self.capabilities = {}
+                self._update_rate()
+                if self.on_capabilities:
+                    self.on_capabilities({})
 
-    def _on_message(self, obj: Dict[str, Any]) -> None:
-        msg_type = obj.get("type")
-        payload = obj.get("payload", {})
-        if msg_type == "capabilities":
-            changed = self.capabilities != payload
-            self.capabilities = payload
-            try:
-                hz = int(payload.get("pointerRateHz", 0))
-                if hz in (30, 60, 120):
-                    self.pointer_interval = 1.0 / hz
-            except (TypeError, ValueError):
-                pass
-            if changed:
-                self._status("Phone capabilities received")
-            if self.on_capabilities:
-                try:
-                    self.on_capabilities(payload)
-                except Exception:
-                    pass
-        elif msg_type == "ack":
-            if self._last_input_mono:
-                with self._stats_lock:
-                    self._stats["ack_rtt_ms"] = round(
-                        (time.monotonic() - self._last_input_mono) * 1000, 1
-                    )
-        elif msg_type == "error":
-            self._status(f"Phone error: {payload.get('message', 'unknown')}")
+    def _on_message(self, obj: dict) -> None:
+        with self._lock:
+            payload = obj["payload"]
+            if obj["type"] == "capabilities":
+                caps = payload.get("capabilities")
+                if not isinstance(caps, dict):
+                    raise ValueError("Invalid capabilities")
+                if caps != self.capabilities:
+                    self.capabilities = caps
+                    self._update_rate()
+                    mode = self._pending_mode or self.sm.current
+                    if mode in PHONE_MODES and self.unavailable_reason(mode):
+                        self._local(RoutingMode.LAPTOP)
+                        self._status("Phone input service unavailable. Local input restored.")
+                    if self.on_capabilities:
+                        self.on_capabilities(caps)
+            elif obj["type"] == "ack" and payload.get("echoType") == "mode":
+                mode = self._pending_mode
+                if (mode is None or type(payload.get("routeId")) is not int
+                        or payload["routeId"] != self._route_id):
+                    return
+                if (payload.get("accepted") is not True or self.unavailable_reason(mode)
+                        or time.monotonic() > self._mode_deadline):
+                    self._local(RoutingMode.LAPTOP)
+                    self._status("Phone could not activate input. Check keyboard and accessibility settings.")
+                    return
+                self._pending_mode = None
+                self.capture.set_routing(*PHONE_MODES[mode], self._route_id)
+                self.sm.set_mode(mode)
+            elif obj["type"] in ("ack", "heartbeat"):
+                stamp = payload.get("echoMonoNs") if obj["type"] == "heartbeat" else payload.get("tInputMonoNs")
+                if type(stamp) is int:
+                    elapsed_ms = (time.monotonic_ns() - stamp) / 1e6
+                    if 0 <= elapsed_ms < 30000:
+                        self._ack_samples.append(elapsed_ms)
+                        # An echoed heartbeat also confirms that the phone read
+                        # earlier input. Motion ACKs are deliberately sampled.
+                        if self._unconfirmed_since is not None and stamp >= self._unconfirmed_since:
+                            self._unconfirmed_since = None
 
-    def _send_input(self, payload: Dict[str, Any]) -> None:
-        if not (self.client.connected and self.client.paired):
-            return
-        now = time.monotonic_ns()
-        wire = dict(payload)
-        wire["tEnqueueMonoNs"] = payload.get("tCaptureMonoNs", now)
-        wire["tSendMonoNs"] = now
-        wire["tSendWallMs"] = int(time.time() * 1000)
-        capture_ns = payload.get("tCaptureMonoNs")
-        if capture_ns:
-            with self._stats_lock:
-                self._stats["capture_to_send_ms"] = round((now - capture_ns) / 1_000_000, 2)
-        self.client.send("input", wire)
-        self._last_input_mono = time.monotonic()
-        self._last_tick = self._last_input_mono
-        self._count("events_sent")
-
-    def _accept_move(self, move: Dict[str, Any]) -> None:
-        self._count("moves_received")
-        captured = move.get("tCaptureMonoNs")
-        if captured and time.monotonic_ns() - captured > MOVE_MAX_AGE * 1_000_000_000:
-            self._count("moves_stale")
-            return
-        point = (move["x"], move["y"])
-        if point == self._last_sent_point:
-            self._count("moves_unchanged")
-            return
-        if self._pending_move is not None:
-            self._count("moves_coalesced")
-        self._pending_move = move
-
-    def _flush_pending_move(self) -> None:
-        if self._pending_move is None:
-            return
-        move = self._pending_move
-        self._pending_move = None
-        self._send_input(move)
-        self._last_sent_point = (move["x"], move["y"])
-        self._last_move_send = time.monotonic()
-        self._count("moves_sent")
+    def _forward(self, payload: dict) -> bool:
+        with self._lock:
+            keyboard, mouse = PHONE_MODES.get(self.sm.current, (False, False))
+            pointer = payload["kind"] == "pointer"
+            if (payload["routeId"] != self._route_id or not (mouse if pointer else keyboard)
+                    or not self.client.paired):
+                return False
+            now_ns = time.monotonic_ns()
+            age_ns = now_ns - payload["tCaptureMonoNs"]
+            moving = payload["action"] == "move"
+            if age_ns > MAX_INPUT_AGE_NS:
+                if moving:
+                    self._stats["moves_stale"] += 1
+                else:
+                    self._local(RoutingMode.LAPTOP)
+                    self._status("Input delayed. Local input restored.")
+                return False
+            if pointer:
+                point = payload["x"], payload["y"]
+                if moving and point == self._last_point:
+                    self._stats["moves_unchanged"] += 1
+                    return False
+                self._last_point = point
+            if not self.client.send("input", payload):
+                self._local(RoutingMode.LAPTOP)
+                self._status("Phone link interrupted. Local input restored.")
+                return False
+            if self._unconfirmed_since is None:
+                self._unconfirmed_since = now_ns
+            self._stats["events_sent"] += 1
+            self._stats["capture_to_send_ms"] = round(age_ns / 1e6, 2)
+            if moving:
+                self._stats["moves_sent"] += 1
+                self._move_times.append(time.monotonic())
+            return moving
 
     def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                event = self.capture.events.get(timeout=0.005)
-            except queue.Empty:
-                event = None
-            kb, ms = self._active_routing()
-            depth = self.capture.events.qsize()
-            with self._stats_lock:
-                self._stats["max_queue_depth"] = max(self._stats["max_queue_depth"], depth)
-
-            if ms:
-                move = self.capture.take_latest_move()
-                if move:
-                    self._accept_move(move)
-
-            if event:
-                payload = event.get("payload", {})
-                kind = payload.get("kind")
-                action = payload.get("action")
-                allowed = (kind == "key" and kb) or (kind == "pointer" and ms)
-                if allowed and kind == "pointer" and action == "move":
-                    self._accept_move(payload)
-                elif allowed:
-                    self._flush_pending_move()
-                    self._send_input(payload)
-                else:
-                    self._pending_move = None
-
-            now = time.monotonic()
-            if self._pending_move and ms and now - self._last_move_send >= self.pointer_interval:
-                self._flush_pending_move()
+        due = 0.0
+        try:
+            while not self._stop.is_set():
+                event = self.capture.events.next(due, self._stop)
+                if event is not None and self._forward(event):
+                    now = time.monotonic()
+                    interval = self.pointer_interval
+                    # Keep the pacing phase under ordinary scheduling jitter.
+                    due = due + interval if 0 <= now - due < interval / 2 else now + interval
+        finally:
+            self.emergency()
 
     def _watch(self) -> None:
-        while not self._stop.wait(1.0):
-            kb, ms = self._active_routing()
-            if not (kb or ms):
-                continue
-            if not (self.capture.running and self._worker and self._worker.is_alive()):
-                self._status("Watchdog detected stopped input pipeline; failing safe")
-                self.emergency()
-            elif not (self.client.connected and self.client.paired):
-                self._status("Watchdog detected lost link; failing safe")
-                self.emergency()
-            elif time.monotonic() - self._last_mode_reassert >= 5.0:
-                self._last_mode_reassert = time.monotonic()
-                self._apply_routing(silent=True)
+        while not self._stop.wait(0.1):
+            self._check_health()
+
+    def _check_health(self) -> None:
+        with self._lock:
+            active = self.sm.current in PHONE_MODES
+            if self._pending_mode and time.monotonic() >= self._mode_deadline:
+                self._local(RoutingMode.LAPTOP)
+                self._status("Switch timed out. Local input restored.")
+            elif (active and self._unconfirmed_since is not None
+                  and time.monotonic_ns() - self._unconfirmed_since >= INPUT_CONFIRM_TIMEOUT_NS):
+                self._local(RoutingMode.LAPTOP, notify=False)
+                self.client.abort()
+                self._status("Phone stopped confirming input. Local input restored.")
+            elif active and not (self.capture.running and self._worker
+                                 and self._worker.is_alive() and self.client.paired):
+                self._local(RoutingMode.LAPTOP)
+                self._status("Input pipeline stopped. Local input restored.")

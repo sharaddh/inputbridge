@@ -1,258 +1,253 @@
-"""InputBridge Windows control panel."""
+"""InputBridge desktop control panel for Windows and Linux."""
 from __future__ import annotations
 
-import secrets
+import ctypes
+import queue
 import sys
+import time
 import tkinter as tk
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Any, Callable, Dict, List
 
 if __name__ == "__main__" and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from inputbridge.config import clear_pairing, load_config, save_config
-from inputbridge.controller import BridgeController
-from inputbridge.net_server import BridgeServer, local_ip
-from inputbridge.qrcode import make_matrix
+from inputbridge.config import load_config, normalize_config, save_config
+from inputbridge.controller import BridgeController, PHONE_MODES
+from inputbridge.net_server import local_addresses
 from inputbridge.routing_state import RoutingMode
-from inputbridge.tray import TrayIcon
-from inputbridge.ui.diagnostics import DiagnosticsView
-from inputbridge.ui.home import HomeView
+from inputbridge.session import DesktopSession
+from inputbridge.ui.diagnostics import DiagnosticsView, MAX_LOG_LINES
+from inputbridge.ui.home import HomeView, MODE_NAMES
 from inputbridge.ui.settings import SettingsView
 from inputbridge.ui.theme import ThemeManager
-
-MAX_LOG_LINES = 500
 
 
 class InputBridgeApp:
     def __init__(self) -> None:
-        self.cfg: Dict[str, Any] = load_config()
-        self.port = int(self.cfg.get("port", 27123))
-        self.token = self._initial_token()
-        self.log_lines: List[str] = []
-
+        self.cfg = load_config()
         self.root = tk.Tk()
         self.root.title("InputBridge")
-        self.root.geometry("820x780")
-        self.root.minsize(760, 660)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        scale = max(1, self.root.winfo_fpixels("1i") / 100)
+        width = min(round(830 * scale), self.root.winfo_screenwidth() - 20)
+        height = min(round(700 * scale), self.root.winfo_screenheight() - 80)
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(min(width, round(720 * scale)), min(height, 490))
         self.theme = ThemeManager(self.root, self.cfg)
 
-        self.server = BridgeServer(
-            port=self.port,
-            token_hex=self.token,
-            device_id=str(self.cfg.get("device_id", "")),
-            device_name=str(self.cfg.get("device_name", "Windows laptop")),
-            on_status=self._log,
-        )
+        self.log_lines: deque[str] = deque(maxlen=MAX_LOG_LINES)
+        self._updates: queue.SimpleQueue = queue.SimpleQueue()
+        self._closed = False
+        self._next_refresh = 0.0
+        self._next_scan = time.monotonic() + 4
+        self._scan: Future | None = None
+        self._network = ThreadPoolExecutor(max_workers=1, thread_name_prefix="network-check")
+        self.session = DesktopSession(self.cfg, self._log)
+        self.server = self.session.server
+        self.tray = None
+        capture_factory = None
+        if sys.platform == "win32":
+            from inputbridge.tray import TrayIcon
+            self.tray = TrayIcon(lambda cmd: self._updates.put(("tray", cmd)), self._log)
+        else:
+            from inputbridge.linux_capture import LinuxCapture
+            capture_factory = partial(LinuxCapture, self.root)
         self.controller = BridgeController(
-            self.server,
-            on_mode=self._on_mode,
-            on_status=self._log,
-            on_capabilities=self._on_capabilities,
-            pointer_interval=1.0 / float(self.cfg.get("pointer_rate_hz", 60)),
+            self.server, capture_factory=capture_factory, on_status=self._log,
+            on_mode=lambda mode: self._updates.put(("mode", mode)),
+            on_capabilities=lambda caps: self._updates.put(("capabilities", caps)),
         )
-        original_state = self.server.on_state
-
-        def state_changed(state: str) -> None:
-            if original_state:
-                original_state(state)
-            self.root.after(0, self._refresh)
-
-        self.server.on_state = state_changed
-        self.tray = TrayIcon(on_command=self._on_tray_command, on_status=self._log)
-
+        self.controller.configure(self.cfg)
         self._build_ui()
-        self._draw_qr()
-        self._poll_status()
-
-    def _initial_token(self) -> str:
-        raw = str(self.cfg.get("paired_token") or "").strip()
-        try:
-            token = bytes.fromhex(raw)
-        except ValueError:
-            token = b""
-        if len(token) not in (16, 32):
-            token = secrets.token_bytes(16)
-            self.cfg["paired_token"] = token.hex()
-            save_config(self.cfg)
-        return self.cfg["paired_token"]
+        self.root.bind("<Configure>", self._resized, add="+")
+        self._resize_timer = None
 
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.root, style="TFrame")
-        main.pack(fill=tk.BOTH, expand=True)
-
-        header = ttk.Frame(main, style="TFrame")
-        header.pack(fill=tk.X, padx=(self.theme.spacing["lg"], self.theme.spacing["lg"]), pady=(self.theme.spacing["md"], self.theme.spacing["sm"]))
+        body = ttk.Frame(self.root, padding=(18, 14, 18, 10))
+        body.pack(fill=tk.BOTH, expand=True)
+        header = ttk.Frame(body)
+        header.pack(fill=tk.X)
+        self.mark = tk.Canvas(header, width=36, height=36, bd=0, highlightthickness=0)
+        self.mark.pack(side=tk.LEFT, padx=(0, 10))
+        self.theme.subscribe(self._draw_mark)
         ttk.Label(header, text="InputBridge", style="Title.TLabel").pack(side=tk.LEFT)
-        ttk.Label(header, text="One keyboard. One mouse. Two screens.", style="Muted.TLabel").pack(side=tk.LEFT, padx=(self.theme.spacing["md"], 0))
-        self.connection_var = tk.StringVar(value="Waiting for phone")
-        self.connection_label = ttk.Label(header, textvariable=self.connection_var, style="Status.TLabel")
-        self.connection_label.pack(side=tk.RIGHT, padx=(0, self.theme.spacing["md"]))
-        ttk.Button(header, text="Diagnostics", style="Secondary.TButton", command=self._open_diagnostics).pack(side=tk.RIGHT, padx=(0, self.theme.spacing["sm"]))
-        ttk.Button(header, text="Settings", style="Secondary.TButton", command=self._open_settings).pack(side=tk.RIGHT, padx=(0, self.theme.spacing["sm"]))
-
-        self.notebook = ttk.Notebook(main)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=(self.theme.spacing["lg"], self.theme.spacing["lg"]))
-
-        actions: Dict[str, Callable[..., None]] = {
-            "set_mode": lambda mode: self.controller.set_mode(mode),
-            "switch": self._switch_to_phone,
-            "laptop": lambda: self.controller.set_mode(RoutingMode.LAPTOP),
+        self.connection_label = ttk.Label(header, style="Status.TLabel")
+        self.connection_label.pack(side=tk.RIGHT)
+        self.notebook = ttk.Notebook(body)
+        self.notebook.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+        actions = {
+            "set_mode": self.controller.set_mode,
+            "toggle": self.controller.toggle,
             "emergency": self.controller.emergency,
-            "new_qr": self._new_qr,
+            "new_qr": lambda: self._forget(True),
+            "listen": self.session.listen,
+            "refresh": self._check_network,
+            "network": lambda addr: self.session.networks(self.session.addresses, addr),
             "disconnect": self._disconnect,
             "shortcuts": lambda: self._open_settings("Shortcuts"),
             "devices": lambda: self._open_settings("Devices"),
-            "diagnostics": self._open_diagnostics,
             "save": self._save_settings,
-            "re_pair": self._new_qr,
-            "revoke": self._revoke,
+            "revoke": lambda: self._forget(False),
             "export_log": self._export_log,
             "clear_log": self._clear_log,
         }
-
         self.home = HomeView(self.notebook, self.theme, actions)
         self.settings = SettingsView(self.notebook, self.theme, self.cfg, actions)
         self.diagnostics = DiagnosticsView(self.notebook, self.theme, actions)
-        self.notebook.add(self.home, text="Home")
-        self.notebook.add(self.settings, text="Settings")
-        self.notebook.add(self.diagnostics, text="Diagnostics")
-        self.diagnostics.set_enabled(bool(self.cfg.get("diagnostics_enabled", True)))
+        for page, name in ((self.home, "Home"), (self.settings, "Settings"), (self.diagnostics, "Diagnostics")):
+            self.notebook.add(page, text=name)
+        self.diagnostics.set_enabled(self.cfg["diagnostics_enabled"])
+        footer = ttk.Frame(body)
+        footer.pack(fill=tk.X, pady=(9, 0))
+        self.feedback = ttk.Label(footer, style="Muted.TLabel", anchor=tk.W, width=1)
+        self.feedback.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        ttk.Button(footer, text="Return input here", style="Danger.TButton",
+                   command=self.controller.emergency).pack(side=tk.RIGHT, padx=(10, 0))
+        footer.bind("<Configure>", lambda event: self.feedback.configure(wraplength=max(160, event.width - 200)))
 
-        footer = ttk.Frame(main, style="TFrame")
-        footer.pack(fill=tk.X, padx=(self.theme.spacing["lg"], self.theme.spacing["lg"]), pady=(self.theme.spacing["sm"], self.theme.spacing["md"]))
-        ttk.Label(
-            footer,
-            text="Touch Pointer uses gestures, not a native mouse. Trusted networks only: traffic is authenticated but not encrypted.",
-            style="Muted.TLabel",
-        ).pack(anchor=tk.W)
+    def _draw_mark(self, palette) -> None:
+        self.mark.configure(bg=palette.bg)
+        self.mark.delete("all")
+        self.mark.create_oval(0, 0, 36, 36, fill=palette.accent, outline="")
+        self.mark.create_polygon(10, 8, 28, 18, 20, 20, 16, 28, fill=palette.accent_on)
 
-    def _qr_payload(self) -> Dict[str, Any]:
-        return {"v": 1, "h": local_ip(), "p": self.port, "t": self.token}
-
-    def _draw_qr(self) -> None:
-        payload = self._qr_payload()
-        try:
-            matrix = make_matrix(payload)
-        except ValueError as exc:
-            self._log(f"[qr] {exc}")
-            return
-        self.home.set_qr(matrix)
-        self._log(f"[qr] Ready at {payload['h']}:{payload['p']}")
+    def _resized(self, event) -> None:
+        if event.widget is self.root and self.tray:
+            if self._resize_timer is not None:
+                self.root.after_cancel(self._resize_timer)
+            self._resize_timer = self.root.after(100, self.controller.capture.refresh_screen)
 
     def _log(self, message: str) -> None:
-        def append() -> None:
-            line = str(message).rstrip()
-            self.log_lines.append(line)
-            if len(self.log_lines) > MAX_LOG_LINES:
-                del self.log_lines[:-MAX_LOG_LINES]
-            if hasattr(self, "diagnostics"):
-                self.diagnostics.append(line)
+        # The main thread alone calls Tk. In particular, do not invoke Tk.after
+        # while holding a network or controller lock.
+        self._updates.put(("status", message))
 
-        self.root.after(0, append)
-
-    def _on_mode(self, mode: RoutingMode) -> None:
-        def update() -> None:
-            self.tray.set_tip(f"InputBridge: {mode.value}")
-            self._refresh()
-
-        self.root.after(0, update)
-
-    def _on_capabilities(self, capabilities: Dict[str, Any]) -> None:
-        def update() -> None:
-            self.home.set_capabilities(capabilities)
-            self.diagnostics.set_capabilities(capabilities)
-
-        self.root.after(0, update)
+    def _drain(self) -> bool:
+        dirty = False
+        for _ in range(100):
+            try:
+                event, value = self._updates.get_nowait()
+            except queue.Empty:
+                break
+            dirty = True
+            if event == "tray":
+                self._tray_command(value)
+                if self._closed:
+                    break
+            elif event == "status":
+                line = str(value).strip()
+                self.feedback.configure(text=line)
+                if self.cfg["diagnostics_enabled"]:
+                    self.log_lines.append(line)
+                    self.diagnostics.append(line)
+            elif event == "capabilities":
+                self.diagnostics.set_capabilities(value)
+            elif event == "mode":
+                self.feedback.configure(text=MODE_NAMES[value])
+                if self.tray and self.tray.running:
+                    self.tray.set_tip(f"InputBridge · {MODE_NAMES[value]}")
+                    if value != RoutingMode.CONNECTING and self.cfg["notifications"]:
+                        self.tray.notify(MODE_NAMES[value])
+        return dirty
 
     def _refresh(self) -> None:
-        connected = self.server.connected
-        paired = self.server.paired
-        mode = self.controller.sm.current
-        self.home.set_state(mode, connected, paired)
-        self.diagnostics.set_status(connected, paired, self.port, str(self.cfg.get("device_name", "Windows laptop")))
-        self.diagnostics.set_metrics(self.controller.metrics())
-        if connected and paired:
-            text = "Phone connected"
-            color = self.theme.palette.success
-        elif connected:
-            text = "Pairing in progress"
-            color = self.theme.palette.warning
+        server, ctrl = self.server, self.controller
+        if server.connected:
+            text, color = "Connected", self.theme.palette.success
+        elif server.listening:
+            text, color = ("Waiting for phone" if server.enrolled else "Ready to pair"), self.theme.palette.accent
         else:
-            text = "Waiting for phone"
-            color = self.theme.palette.muted
-        self.connection_var.set(text)
-        self.connection_label.configure(foreground=color)
+            text, color = "Offline", self.theme.palette.muted
+        self.connection_label.configure(text=text, foreground=color)
+        self.home.render(self.session, ctrl.sm.current, self.cfg, ctrl.capabilities,
+                         {mode: ctrl.unavailable_reason(mode) for mode in PHONE_MODES})
+        self.diagnostics.set_status(server.connected, server.enrolled, server.port, self.cfg["device_name"],
+                                    server.listening, server.host)
+        self.diagnostics.set_metrics(ctrl.metrics())
+        if self.tray and not self.tray.running and self.root.state() == "withdrawn":
+            self.root.deiconify()
 
-    def _poll_status(self) -> None:
-        self._refresh()
-        self.root.after(500, self._poll_status)
+    def _check_network(self) -> None:
+        if self._scan is None and not self.server.connected:
+            self._scan = self._network.submit(local_addresses)
+        self._next_scan = time.monotonic() + 4
 
-    def _switch_to_phone(self) -> None:
-        self.controller.set_mode(self.controller.desired_phone_mode)
-        self.notebook.select(self.home)
-        self._refresh()
-
-    def _new_qr(self) -> None:
-        self.controller.emergency()
-        self.token = secrets.token_hex(16)
-        self.cfg["paired_token"] = self.token
-        save_config(self.cfg)
-        self.server.set_token(self.token)
-        self.server.start()
-        self._draw_qr()
-        self.notebook.select(self.home)
-        self._refresh()
-        self._log("[qr] New QR generated; previous phone link invalidated")
+    def _poll(self) -> None:
+        dirty = self._drain()
+        if self._closed:
+            return
+        if not self.tray:
+            self.controller.capture.sync()
+        dirty |= self.session.poll()
+        now = time.monotonic()
+        if self._scan is not None and self._scan.done():
+            addresses = self._scan.result()
+            self._scan = None
+            self.session.networks(addresses)
+            dirty = True
+        if now >= self._next_scan:
+            self._check_network()
+        if dirty or now >= self._next_refresh:
+            self._refresh()
+            self._next_refresh = now + 0.35
+        self.root.after(25, self._poll)
 
     def _disconnect(self) -> None:
         self.controller.emergency()
-        self.server.stop()
+        self.session.disconnect()
         self._refresh()
-        self._log("[device] Phone disconnected")
 
-    def _revoke(self) -> None:
+    def _forget(self, renew: bool) -> None:
+        if self.session.busy:
+            return
+        if self.server.enrolled or self.session.unreadable:
+            prompt = "This will disconnect the phone and remove its saved access."
+            if renew:
+                prompt += " You will need to scan a new code."
+            if not messagebox.askokcancel("Replace pairing" if renew else "Forget phone", prompt, parent=self.root):
+                return
         self.controller.emergency()
-        self.server.stop()
-        clear_pairing(self.cfg)
-        self.token = secrets.token_hex(16)
-        self.server.set_token(self.token)
-        self._draw_qr()
+        self.session.forget(renew)
+        self.notebook.select(self.home)
         self._refresh()
-        self._log("[device] Pairing revoked; local input restored")
 
-    def _save_settings(self, settings: Dict[str, Any]) -> None:
-        self.cfg.update(settings)
-        save_config(self.cfg)
-        self.theme.clear_preview()
-        self.server.device_name = str(self.cfg.get("device_name", "Windows laptop"))
+    def _save_settings(self, settings: dict) -> bool:
+        new_cfg = normalize_config(settings)
+        if self.server.host:
+            new_cfg["host"] = self.server.host
         try:
-            self.controller.desired_phone_mode = RoutingMode(str(self.cfg.get("default_mode", "PHONE_BOTH")))
-        except ValueError:
-            pass
-        self.home.set_shortcuts(
-            str(self.cfg.get("toggle_shortcut_display", "")),
-            str(self.cfg.get("emergency_shortcut_display", "")),
-        )
-        self.diagnostics.set_enabled(bool(self.cfg.get("diagnostics_enabled", True)))
-        self.tray.set_tip(f"InputBridge: {self.controller.sm.current.value}")
-        self._log("[settings] Saved")
+            save_config(new_cfg)
+        except OSError:
+            messagebox.showerror("InputBridge", "Could not save settings. Check your home directory permissions.")
+            return False
+        self.cfg.update(new_cfg)
+        self.theme.clear_preview()
+        self.server.device_name = self.cfg["device_name"]
+        self.controller.configure(self.cfg)
+        self.diagnostics.set_enabled(self.cfg["diagnostics_enabled"])
+        if not self.cfg["diagnostics_enabled"]:
+            self._clear_log()
+        self._log("Settings saved.")
+        self._refresh()
+        return True
 
     def _export_log(self) -> None:
-        path = filedialog.asksaveasfilename(
-            title="Export InputBridge log",
-            defaultextension=".txt",
-            initialfile="inputbridge-diagnostics.txt",
-            filetypes=(("Text files", "*.txt"), ("All files", "*.*")),
-        )
-        if not path:
+        if not self.log_lines:
+            self._log("No status entries to export.")
             return
-        try:
-            Path(path).write_text("\n".join(self.log_lines), encoding="utf-8")
-            self._log("[diagnostics] Log exported")
-        except OSError as exc:
-            messagebox.showerror("InputBridge", f"Could not export the log: {exc}")
+        path = filedialog.asksaveasfilename(title="Export InputBridge log", defaultextension=".txt",
+                                            initialfile="inputbridge-diagnostics.txt",
+                                            filetypes=(("Text files", "*.txt"), ("All files", "*.*")))
+        if path:
+            try:
+                Path(path).write_text("\n".join(self.log_lines), encoding="utf-8")
+                self._log("Status log exported.")
+            except OSError as exc:
+                messagebox.showerror("InputBridge", f"Could not export the log. {exc}")
 
     def _clear_log(self) -> None:
         self.log_lines.clear()
@@ -265,64 +260,69 @@ class InputBridgeApp:
         if section:
             self.settings.select_tab(section)
 
-    def _open_diagnostics(self) -> None:
-        self.root.deiconify()
-        self.root.lift()
-        self.notebook.select(self.diagnostics)
-
-    def _on_tray_command(self, command: str) -> None:
-        def run() -> None:
-            if command == "open":
-                self.root.deiconify()
-                self.root.lift()
-            elif command == "phone":
-                self._switch_to_phone()
-            elif command == "laptop":
-                self.controller.set_mode(RoutingMode.LAPTOP)
-            elif command == "pause":
-                self.controller.set_mode(RoutingMode.PAUSED)
-            elif command == "settings":
-                self._open_settings()
-            elif command == "exit":
-                self._on_close()
-
-        self.root.after(0, run)
+    def _tray_command(self, command: str) -> None:
+        if command == "open":
+            self.root.deiconify()
+            self.root.lift()
+        elif command == "phone":
+            self.controller.set_mode(self.controller.desired_phone_mode)
+        elif command == "laptop":
+            self.controller.set_mode(RoutingMode.LAPTOP)
+        elif command == "pause":
+            self.controller.set_mode(RoutingMode.PAUSED)
+        elif command == "settings":
+            self._open_settings()
+        elif command == "exit":
+            self._on_close()
 
     def run(self) -> None:
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.tray.start()
-        self.controller.start()
         try:
-            startup_mode = RoutingMode(str(self.cfg.get("startup_mode", "LAPTOP")))
-        except ValueError:
-            startup_mode = RoutingMode.LAPTOP
-        if startup_mode not in (RoutingMode.LAPTOP, RoutingMode.ERROR_SAFE, RoutingMode.CONNECTING):
-            self.controller.desired_phone_mode = startup_mode
-            self.controller.set_mode(startup_mode)
-        if bool(self.cfg.get("auto_connect", True)) or not str(self.cfg.get("paired_token", "")).strip():
-            self.server.start()
-        else:
-            self._log("[server] Auto-connect is off; use Pair new device to start listening")
-        if bool(self.cfg.get("start_minimized", False)):
-            self.root.withdraw()
-        self._log("InputBridge started in Laptop mode. Show the QR to your phone.")
-        self.root.mainloop()
+            if self.tray:
+                self.tray.start()
+            self.controller.start()
+            self.session.start()
+            if (self.cfg["start_minimized"] and self.tray and self.tray.running
+                    and self.server.enrolled and self.server.listening):
+                self.root.withdraw()
+            self._poll()
+            self.root.mainloop()
+        finally:
+            self._on_close()
 
     def _on_close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         try:
             self.controller.stop()
-            self.server.stop()
-            self.tray.stop()
-            save_config(self.cfg)
+            self.session.close()
+            self._network.shutdown(wait=False, cancel_futures=True)
+            if self.tray:
+                self.tray.stop()
+            if self.server.host and self.cfg["host"] != self.server.host:
+                self.cfg["host"] = self.server.host
+                save_config(self.cfg)
         finally:
             self.root.destroy()
 
 
 def main() -> int:
-    if sys.platform != "win32":
-        messagebox.showwarning("InputBridge", "This app is intended for Windows 11.")
+    if sys.platform == "win32":
+        # Obtain physical virtual-desktop coordinates even on mixed-DPI monitors.
+        try:
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except AttributeError:
+            ctypes.windll.user32.SetProcessDPIAware()
+    elif not sys.platform.startswith("linux"):
+        print("InputBridge supports Windows and Linux desktops.", file=sys.stderr)
         return 2
-    InputBridgeApp().run()
+    try:
+        InputBridgeApp().run()
+    except (OSError, RuntimeError, tk.TclError) as exc:
+        print(f"InputBridge could not start. {exc}", file=sys.stderr)
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(None, str(exc), "InputBridge", 0x10)
+        return 1
     return 0
 
 
