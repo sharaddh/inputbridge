@@ -3,318 +3,238 @@ package com.inputbridge.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.database.ContentObserver
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.ImageButton
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.inputbridge.android.input.PointerOptions
 import com.inputbridge.android.qr.QrPayload
-import com.inputbridge.android.service.BridgeForegroundService
 import com.inputbridge.android.service.BridgeRuntime
+import com.inputbridge.android.service.BridgeRuntime.LinkState
 import com.inputbridge.android.service.InputAccessibilityService
 import com.inputbridge.android.settings.SettingsStore
 
-private fun linkLabel(link: BridgeRuntime.LinkState): Int = when (link) {
-    BridgeRuntime.LinkState.CONNECTED -> R.string.state_connected
-    BridgeRuntime.LinkState.PAIRED -> R.string.state_paired
-    BridgeRuntime.LinkState.CONNECTING -> R.string.state_connecting
-    BridgeRuntime.LinkState.STOPPED -> R.string.state_not_connected
-}
-
-private fun sanitizeLogs(lines: List<String>): String {
-    val redacted = lines.takeLast(40).mapNotNull { line ->
-        val lower = line.lowercase()
-        when {
-            lower.contains("token") || lower.contains("password") || lower.contains("secret") -> null
-            lower.contains("typed") || lower.contains("key:") -> null
-            else -> line.replace(Regex("[0-9a-fA-F]{32,}"), "[redacted]")
-        }
-    }
-    return redacted.joinToString("\n")
+internal fun linkLabel(link: LinkState): Int = when (link) {
+    LinkState.CONNECTED -> R.string.state_connected
+    LinkState.PAIRED -> R.string.state_paired
+    LinkState.CONNECTING -> R.string.state_connecting
+    LinkState.STOPPED -> R.string.state_not_connected
 }
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var stateView: TextView
-    private lateinit var deviceView: TextView
-    private lateinit var sessionView: TextView
-    private lateinit var messageView: TextView
-    private lateinit var capsView: TextView
-    private lateinit var preview: CursorPreviewView
-    private lateinit var checkPair: TextView
-    private lateinit var checkAccess: TextView
-    private lateinit var checkIme: TextView
-    private lateinit var checkOverlay: TextView
-    private lateinit var scanLauncher: ActivityResultLauncher<Intent>
-    private lateinit var cameraLauncher: ActivityResultLauncher<String>
-    private var lastStateText = ""
-    private var lastLink: BridgeRuntime.LinkState? = null
-    private var lastMessageText = ""
-    private var lastCapsText = ""
-    private val listener: (BridgeRuntime.Status) -> Unit = { status -> runOnUiThread { render(status) } }
+    private val listener: (BridgeRuntime.Status) -> Unit = ::render
+    private val keyboardObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = render(BridgeRuntime.status)
+    }
+    private val inputMethods get() = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+    private fun imeEnabled() = inputMethods.enabledInputMethodList.any { it.packageName == packageName }
+    private var pendingScan = true
+
+    private val scan = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            try {
+                val qr = QrPayload.parse(result.data?.getStringExtra(QrScanActivity.EXTRA_QR))
+                BridgeRuntime.connect(this, qr)
+                offerNotifications()
+            } catch (error: IllegalArgumentException) {
+                toast(getString(R.string.toast_invalid_qr, error.message.orEmpty()))
+            }
+        }
+    }
+
+    private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) openScanner() else showPermissionHelp(R.string.toast_camera_needed)
+    }
+
+    private val network = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) connect(pendingScan) else showPermissionHelp(R.string.network_needed)
+    }
+
+    private val notification = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        SettingsStore.init(this)
+        BridgeRuntime.init(this)
         applyAppTheme()
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-        BridgeRuntime.init(this)
-
-        stateView = findViewById(R.id.tvState)
-        deviceView = findViewById(R.id.tvDeviceName)
-        sessionView = findViewById(R.id.tvSessionHint)
-        messageView = findViewById(R.id.tvMessage)
-        capsView = findViewById(R.id.tvCaps)
-        preview = findViewById(R.id.cursorPreview)
-        checkPair = findViewById(R.id.tvCheckPair)
-        checkAccess = findViewById(R.id.tvCheckAccess)
-        checkIme = findViewById(R.id.tvCheckIme)
-        checkOverlay = findViewById(R.id.tvCheckOverlay)
-
-        scanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) return@registerForActivityResult
-            val text = result.data?.getStringExtra(QrScanActivity.EXTRA_QR)
-            try {
-                val config = QrPayload.parse(text)
-                BridgeRuntime.connectQr(this, config.host, config.port, config.tokenHex)
-                BridgeForegroundService.start(this)
-                Toast.makeText(this, R.string.toast_connecting, Toast.LENGTH_SHORT).show()
-            } catch (e: IllegalArgumentException) {
-                Toast.makeText(
-                    this,
-                    getString(R.string.toast_invalid_qr, e.message ?: ""),
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
-        }
-
-        cameraLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) scanLauncher.launch(Intent(this, QrScanActivity::class.java))
-            else Toast.makeText(this, R.string.toast_camera_needed, Toast.LENGTH_LONG).show()
-        }
-
-        findViewById<Button>(R.id.btnScan).setOnClickListener {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                scanLauncher.launch(Intent(this, QrScanActivity::class.java))
-            } else {
-                cameraLauncher.launch(Manifest.permission.CAMERA)
-            }
-        }
-
-        findViewById<Button>(R.id.btnDisconnect).setOnClickListener {
-            BridgeRuntime.stopClient()
-            BridgeForegroundService.stop(this)
-        }
-
-        findViewById<Button>(R.id.btnAccess).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-
-        findViewById<Button>(R.id.btnIme).setOnClickListener {
-            @Suppress("DEPRECATION")
-            val manager = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-            manager.showInputMethodPicker()
-        }
-
+        showLayout(R.layout.activity_main)
+        pendingScan = savedInstanceState?.getBoolean("scan", true) ?: true
+        findViewById<Button>(R.id.btnScan).setOnClickListener { connect(true) }
+        findViewById<Button>(R.id.btnRescan).setOnClickListener { connect(true) }
+        findViewById<Button>(R.id.btnReconnect).setOnClickListener { connect(false) }
+        findViewById<Button>(R.id.btnDisconnect).setOnClickListener { BridgeRuntime.stopClient() }
         findViewById<Button>(R.id.btnRevoke).setOnClickListener {
-            BridgeRuntime.revoke()
-            BridgeForegroundService.stop(this)
-            Toast.makeText(this, R.string.toast_pairing_revoked, Toast.LENGTH_SHORT).show()
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.forget_title)
+                .setMessage(R.string.forget_detail)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.revoke) { _, _ -> BridgeRuntime.revoke() }
+                .show()
         }
-
+        findViewById<Button>(R.id.btnAccess).setOnClickListener {
+            openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        findViewById<Button>(R.id.btnIme).setOnClickListener {
+            if (imeEnabled()) inputMethods.showInputMethodPicker()
+            else openSettings(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+        }
         findViewById<Button>(R.id.btnOverlay).setOnClickListener {
             if (Settings.canDrawOverlays(this)) {
                 InputAccessibilityService.instance?.refreshCursor()
-                Toast.makeText(this, R.string.toast_overlay_refreshed, Toast.LENGTH_SHORT).show()
+                toast(getString(R.string.toast_overlay_refreshed))
             } else {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName"),
-                    )
-                )
+                openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName".toUri()))
             }
         }
-
-        findViewById<ImageButton>(R.id.btnSettings).setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
-        }
-        findViewById<Button>(R.id.btnCustomize).setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
+        for (button in listOf(R.id.btnSettings, R.id.btnCustomize)) {
+            findViewById<View>(button).setOnClickListener {
+                startActivity(Intent(this, SettingsActivity::class.java)
+                    .putExtra(SettingsActivity.EXTRA_CURSOR, button == R.id.btnCustomize))
+            }
         }
         findViewById<Button>(R.id.btnDiagnostics).setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
-
-        requestNotificationPermission()
     }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("scan", pendingScan)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun connect(shouldScan: Boolean) {
+        pendingScan = shouldScan
+        if (Build.VERSION.SDK_INT >= 37 && !BridgeRuntime.networkAllowed(this)) {
+            network.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else if (!shouldScan) {
+            BridgeRuntime.connect(this)
+            offerNotifications()
+        } else if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            toast(getString(R.string.camera_missing))
+        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openScanner()
+        } else {
+            camera.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun openScanner() = scan.launch(Intent(this, QrScanActivity::class.java))
+
+    private fun offerNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            notification.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun showPermissionHelp(message: Int) {
+        MaterialAlertDialogBuilder(this)
+            .setMessage(message)
+            .setPositiveButton(R.string.permissions_settings) { _, _ ->
+                openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun openSettings(intent: Intent) {
+        runCatching { startActivity(intent) }.onFailure { toast(getString(R.string.settings_missing)) }
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     override fun onStart() {
         super.onStart()
         BridgeRuntime.addListener(listener)
+        contentResolver.registerContentObserver(
+            Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD), false, keyboardObserver,
+        )
     }
 
     override fun onResume() {
         super.onResume()
-        SettingsStore.init(this)
         applyAppTheme()
-        preview.setStyle(SettingsStore.cursorStyle())
         InputAccessibilityService.instance?.refreshCursor()
+        render(BridgeRuntime.status)
     }
 
     override fun onStop() {
+        contentResolver.unregisterContentObserver(keyboardObserver)
         BridgeRuntime.removeListener(listener)
         super.onStop()
     }
 
     private fun render(status: BridgeRuntime.Status) {
-        val paired = status.paired || BridgeRuntime.savedTokenHex.isNotEmpty()
-        val stateText = getString(linkLabel(status.link))
-        if (stateText != lastStateText) {
-            lastStateText = stateText
-            stateView.text = stateText
+        val saved = BridgeRuntime.hasPairing
+        val stopped = status.link == LinkState.STOPPED
+        val connecting = status.link == LinkState.CONNECTING
+        val colors = when (status.link) {
+            LinkState.PAIRED -> R.drawable.bg_status_paired to R.color.status_paired_text
+            LinkState.CONNECTED -> R.drawable.bg_status_connected to R.color.status_connected_text
+            LinkState.CONNECTING -> R.drawable.bg_status_connecting to R.color.status_connecting_text
+            LinkState.STOPPED -> R.drawable.bg_status_idle to R.color.status_idle_text
         }
-        if (status.link != lastLink) {
-            lastLink = status.link
-            val background: Int
-            val textColor: Int
-            when (status.link) {
-                BridgeRuntime.LinkState.PAIRED -> {
-                    background = R.drawable.bg_status_paired
-                    textColor = R.color.status_paired_text
-                }
-                BridgeRuntime.LinkState.CONNECTED -> {
-                    background = R.drawable.bg_status_connected
-                    textColor = R.color.status_connected_text
-                }
-                BridgeRuntime.LinkState.CONNECTING -> {
-                    background = R.drawable.bg_status_connecting
-                    textColor = R.color.status_connecting_text
-                }
-                BridgeRuntime.LinkState.STOPPED -> {
-                    background = R.drawable.bg_status_idle
-                    textColor = R.color.status_idle_text
-                }
-            }
-            stateView.setBackgroundResource(background)
-            stateView.setTextColor(ContextCompat.getColor(this, textColor))
-            sessionView.setText(
-                if (status.link == BridgeRuntime.LinkState.CONNECTED) R.string.session_active else R.string.session_idle,
-            )
+        findViewById<TextView>(R.id.tvState).apply {
+            setText(if (!saved && stopped) R.string.state_not_paired else linkLabel(status.link))
+            setBackgroundResource(colors.first)
+            setTextColor(ContextCompat.getColor(context, colors.second))
         }
-
-        val name = status.remoteName.ifEmpty { SettingsStore.deviceName }
-        deviceView.text = if (status.remoteName.isEmpty()) name else getString(R.string.paired_device, name)
-
-        val messageText = status.message.ifEmpty { getString(R.string.log_empty) }
-        if (messageText != lastMessageText) {
-            lastMessageText = messageText
-            messageView.text = messageText
+        findViewById<TextView>(R.id.tvDeviceName).text = when {
+            status.remoteName.isNotBlank() -> status.remoteName
+            connecting -> getString(R.string.going_online)
+            saved -> getString(R.string.saved_laptop)
+            else -> getString(R.string.pair_laptop)
         }
-
-        val caps = BridgeRuntime.capabilities()
-        val ready = getString(R.string.availability_ready)
-        val off = getString(R.string.availability_off)
-        val access = if (caps.optBoolean("accessibility")) ready else off
-        val keyboard = if (caps.optBoolean("ime")) ready else off
-        val pointer = if (caps.optBoolean("pointerTap")) ready else off
-        val capsText = "Keyboard $keyboard · Touch pointer $pointer · Accessibility $access · " +
-            "${caps.optInt("screenWidth")}×${caps.optInt("screenHeight")}"
-        if (capsText != lastCapsText) {
-            lastCapsText = capsText
-            capsView.text = capsText
+        findViewById<TextView>(R.id.tvMessage).text = when {
+            stopped && !saved && status == BridgeRuntime.Status() -> getString(R.string.pair_explanation)
+            else -> status.message
         }
-
-        setCheck(checkPair, paired)
-        setCheck(checkAccess, caps.optBoolean("accessibility"))
-        setCheck(checkIme, caps.optBoolean("ime"))
-        setCheck(checkOverlay, Settings.canDrawOverlays(this))
-    }
-
-    private fun setCheck(view: TextView, ready: Boolean) {
-        val text = getString(if (ready) R.string.check_done else R.string.check_needed)
-        if (view.text.toString() == text) return
-        view.text = text
-        view.setBackgroundResource(
-            if (ready) R.drawable.bg_status_connected else R.drawable.bg_status_idle,
+        findViewById<TextView>(R.id.tvSessionHint).setText(
+            if (status.paired) R.string.session_active else R.string.session_idle,
         )
-        view.setTextColor(
-            ContextCompat.getColor(
-                this,
-                if (ready) R.color.status_connected_text else R.color.status_idle_text,
-            ),
+        findViewById<View>(R.id.btnScan).isVisible = stopped && !saved
+        findViewById<View>(R.id.btnRescan).isVisible = (stopped && saved) || connecting
+        findViewById<View>(R.id.btnReconnect).isVisible = stopped && saved
+        findViewById<Button>(R.id.btnDisconnect).apply {
+            isVisible = !stopped
+            setText(if (connecting) R.string.cancel_connect else R.string.disconnect)
+        }
+        findViewById<View>(R.id.btnRevoke).isVisible = saved
+        val caps = BridgeRuntime.capabilities()
+        val pointer = caps.optBoolean("pointerMove")
+        val keyboard = caps.optBoolean("ime")
+        check(R.id.tvCheckAccess, pointer)
+        check(R.id.tvCheckIme, keyboard)
+        findViewById<View>(R.id.btnAccess).isVisible = !pointer
+        findViewById<View>(R.id.btnOverlay).isVisible = caps.optBoolean("accessibility") && !pointer && !caps.optBoolean("locked")
+        findViewById<Button>(R.id.btnIme).setText(when {
+            keyboard -> R.string.change_keyboard
+            imeEnabled() -> R.string.keyboard
+            else -> R.string.enable_keyboard
+        })
+        val remote = BridgeRuntime.preferences
+        findViewById<CursorPreviewView>(R.id.cursorPreview).setStyle(PointerOptions.load(remote).style)
+        findViewById<TextView>(R.id.tvPreviewHint).setText(
+            if (remote == null) R.string.preview_hint else R.string.override_hint,
         )
     }
 
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        ) return
-        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
-    }
-}
-
-class DiagnosticsActivity : AppCompatActivity() {
-    private val listener: (BridgeRuntime.Status) -> Unit = { status -> runOnUiThread { render(status) } }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        SettingsStore.init(this)
-        applyAppTheme()
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_diagnostics)
-        findViewById<ImageButton>(R.id.btnDiagnosticsBack).setOnClickListener { finish() }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        BridgeRuntime.addListener(listener)
-    }
-
-    override fun onStop() {
-        BridgeRuntime.removeListener(listener)
-        super.onStop()
-    }
-
-    private fun render(status: BridgeRuntime.Status) {
-        findViewById<TextView>(R.id.tvDiagLink).setText(linkLabel(status.link))
-        findViewById<TextView>(R.id.tvDiagMessage).text = status.message.ifEmpty { getString(R.string.log_empty) }
-
-        val caps = BridgeRuntime.capabilities()
-        val ready = getString(R.string.availability_ready)
-        val off = getString(R.string.availability_off)
-        findViewById<TextView>(R.id.tvCapKeyboard).text =
-            getString(R.string.capability_keyboard, if (caps.optBoolean("ime")) ready else off)
-        findViewById<TextView>(R.id.tvCapPointer).text =
-            getString(R.string.capability_pointer, if (caps.optBoolean("pointerTap")) ready else off)
-        findViewById<TextView>(R.id.tvCapTyping).text =
-            getString(R.string.capability_typing, if (caps.optBoolean("text")) ready else off)
-        findViewById<TextView>(R.id.tvCapScroll).text =
-            getString(R.string.capability_scroll, if (caps.optBoolean("scroll")) ready else off)
-
-        val service = InputAccessibilityService.instance
-        if (service != null) {
-            val stats = service.pointerStats()
-            findViewById<TextView>(R.id.tvPointerStats).text = buildString {
-                append("received=").append(stats["received"]).append("  ")
-                append("frames=").append(stats["frames"]).append("  ")
-                append("coalesced=").append(stats["coalesced"]).append("  ")
-                append("stale=").append(stats["stale"]).append("  ")
-                append("gestures=").append(stats["gestures"]).append("\n")
-                append("last frame=").append(stats["last_frame_ms"]).append("ms  ")
-                append("bounds=").append(stats["usable_bounds"])
-            }
-        } else {
-            findViewById<TextView>(R.id.tvPointerStats).text = getString(R.string.log_empty)
+    private fun check(id: Int, ready: Boolean) {
+        findViewById<TextView>(id).apply {
+            setText(if (ready) R.string.check_done else R.string.check_needed)
+            setBackgroundResource(if (ready) R.drawable.bg_status_connected else R.drawable.bg_status_idle)
+            setTextColor(ContextCompat.getColor(context, if (ready) R.color.status_connected_text else R.color.status_idle_text))
         }
-
-        findViewById<TextView>(R.id.tvLog).text =
-            sanitizeLogs(BridgeRuntime.logs()).ifEmpty { getString(R.string.log_empty) }
     }
 }

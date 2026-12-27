@@ -5,7 +5,7 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
+import com.inputbridge.android.input.CursorGraphic
 import android.os.Bundle
 import android.util.AttributeSet
 import android.view.View
@@ -21,6 +21,8 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
+import androidx.core.widget.NestedScrollView
 import com.inputbridge.android.service.BridgeRuntime
 import com.inputbridge.android.service.InputAccessibilityService
 import com.inputbridge.android.settings.SettingsStore
@@ -36,71 +38,11 @@ internal fun applyAppTheme() {
     }
 }
 
-private fun drawArrow(
-    canvas: Canvas,
-    left: Float,
-    top: Float,
-    size: Float,
-    fillPaint: Paint,
-    outlinePaint: Paint,
-) {
-    val path = Path()
-    path.moveTo(left, top)
-    path.lineTo(left, top + size)
-    path.lineTo(left + size * 0.24f, top + size * 0.74f)
-    path.lineTo(left + size * 0.46f, top + size)
-    path.lineTo(left + size * 0.62f, top + size * 0.9f)
-    path.lineTo(left + size * 0.39f, top + size * 0.64f)
-    path.lineTo(left + size, top + size * 0.52f)
-    path.close()
-    canvas.drawPath(path, fillPaint)
-    if (outlinePaint.strokeWidth > 0f) canvas.drawPath(path, outlinePaint)
-}
-
-internal fun drawCursorShape(
-    canvas: Canvas,
-    style: SettingsStore.CursorStyle,
-    left: Float,
-    top: Float,
-    size: Float,
-    outlineWidthPx: Float,
-) {
-    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = style.fillColor
-        setStyle(Paint.Style.FILL)
-    }
-    val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = style.outlineColor
-        setStyle(Paint.Style.STROKE)
-        strokeWidth = outlineWidthPx
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-    }
-    when (style.shape) {
-        "dot" -> {
-            val radius = (size / 2f - outlineWidthPx).coerceAtLeast(1f)
-            val cx = left + size / 2f
-            val cy = top + size / 2f
-            canvas.drawCircle(cx, cy, radius, fillPaint)
-            if (outlineWidthPx > 0f) canvas.drawCircle(cx, cy, radius, outlinePaint)
-        }
-        "crosshair" -> {
-            val cx = left + size / 2f
-            val cy = top + size / 2f
-            canvas.drawLine(cx - size / 2f, cy, cx + size / 2f, cy, outlinePaint)
-            canvas.drawLine(cx, cy - size / 2f, cx, cy + size / 2f, outlinePaint)
-            canvas.drawCircle(cx, cy, (size / 8f).coerceAtLeast(1f), fillPaint)
-        }
-        "compact" -> drawArrow(canvas, left, top, size * 0.75f, fillPaint, outlinePaint)
-        else -> drawArrow(canvas, left, top, size, fillPaint, outlinePaint)
-    }
-}
-
 class CursorPreviewView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
-    private var style = SettingsStore.cursorStyle()
+    private val graphic = CursorGraphic(resources.displayMetrics.density)
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.divider)
         strokeWidth = 1f
@@ -112,7 +54,7 @@ class CursorPreviewView @JvmOverloads constructor(
     }
 
     fun setStyle(value: SettingsStore.CursorStyle) {
-        style = value
+        graphic.configure(value)
         invalidate()
     }
 
@@ -123,32 +65,30 @@ class CursorPreviewView @JvmOverloads constructor(
         val guide = 28f * resources.displayMetrics.density
         canvas.drawLine(cx - guide, cy, cx + guide, cy, guidePaint)
         canvas.drawLine(cx, cy - guide, cx, cy + guide, guidePaint)
-        val density = resources.displayMetrics.density
-        val size = style.sizeDp * density
-        drawCursorShape(
-            canvas,
-            style,
-            cx - size * style.hotspotX,
-            cy - size * style.hotspotY,
-            size,
-            style.outlineWidthDp * density,
-        )
+        graphic.draw(canvas, cx, cy)
         canvas.drawCircle(cx, cy, 3f, hotspotPaint)
     }
 }
 
 class SettingsActivity : AppCompatActivity() {
-    private val cursorColors = listOf(Color.WHITE, Color.BLACK, Color.BLUE, Color.RED, Color.YELLOW, Color.GREEN)
+    private val cursorColors = listOf(Color.WHITE, Color.BLACK, Color.BLUE, Color.RED, Color.YELLOW, Color.GREEN, Color.rgb(25, 28, 32))
+    private val rightButtons = listOf("context_menu", "back", "none")
+    private val middleButtons = listOf("recents", "home", "none")
+    private val shapes = listOf("classic", "compact", "dot", "crosshair")
     private var loading = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        SettingsStore.init(this)
+        BridgeRuntime.init(this)
         applyAppTheme()
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_settings)
+        showLayout(R.layout.activity_settings)
         findViewById<ImageButton>(R.id.btnSettingsBack).setOnClickListener { finish() }
         bindControls()
         loadValues()
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_CURSOR, false)) {
+            val scroll = findViewById<NestedScrollView>(R.id.settingsScroll)
+            scroll.doOnLayout { scroll.scrollTo(0, findViewById<View>(R.id.cursorSection).top) }
+        }
     }
 
     override fun onPause() {
@@ -169,6 +109,7 @@ class SettingsActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             SettingsStore.deviceName = name
+            BridgeRuntime.invalidateCapabilities()
             Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
         }
 
@@ -180,7 +121,6 @@ class SettingsActivity : AppCompatActivity() {
                 else -> "system"
             }
             applyAppTheme()
-            recreate()
         }
 
         findViewById<RadioGroup>(R.id.rgPointerRate).setOnCheckedChangeListener { _, id ->
@@ -190,49 +130,33 @@ class SettingsActivity : AppCompatActivity() {
                 R.id.rbRate120 -> 120
                 else -> 60
             }
+            InputAccessibilityService.instance?.refreshCursor()
         }
 
         findViewById<RadioGroup>(R.id.rgScrollDirection).setOnCheckedChangeListener { _, id ->
             if (loading) return@setOnCheckedChangeListener
             SettingsStore.scrollDirection = if (id == R.id.rbScrollReversed) -1 else 1
+            InputAccessibilityService.instance?.refreshCursor()
         }
 
         findViewById<SeekBar>(R.id.sbScrollSensitivity).setOnSeekBarChangeListener(
             seekBarListener { progress ->
-                val value = progress / 100f
+                val value = 0.5f + progress / 100f
                 SettingsStore.scrollSensitivity = value
+                InputAccessibilityService.instance?.refreshCursor()
                 findViewById<TextView>(R.id.tvScrollSensitivityValue).text =
                     getString(R.string.value_decimal, value)
             },
         )
 
-        findViewById<RadioGroup>(R.id.rgRightButton).setOnCheckedChangeListener { _, id ->
-            if (loading) return@setOnCheckedChangeListener
-            SettingsStore.rightButtonAction = when (id) {
-                R.id.rbRightBack -> "back"
-                R.id.rbRightNone -> "none"
-                else -> "context_menu"
+        bindSpinner(R.id.spRightButton, rightButtons) { SettingsStore.rightButtonAction = it }
+        bindSpinner(R.id.spMiddleButton, middleButtons) { SettingsStore.middleButtonAction = it }
+        bindSpinner(R.id.spCursorShape, shapes) { shape ->
+            if (SettingsStore.cursorShape != shape) {
+                SettingsStore.cursorShape = shape
+                loadHotspot()
+                refreshPreview()
             }
-        }
-
-        findViewById<RadioGroup>(R.id.rgMiddleButton).setOnCheckedChangeListener { _, id ->
-            if (loading) return@setOnCheckedChangeListener
-            SettingsStore.middleButtonAction = if (id == R.id.rbMiddleNone) "none" else "recents"
-        }
-
-        findViewById<RadioGroup>(R.id.rgCursorShape).setOnCheckedChangeListener { _, id ->
-            if (loading) return@setOnCheckedChangeListener
-            SettingsStore.cursorShape = when (id) {
-                R.id.rbShapeCompact -> "compact"
-                R.id.rbShapeDot -> "dot"
-                R.id.rbShapeCrosshair -> "crosshair"
-                else -> "classic"
-            }
-            SettingsStore.setHotspot(
-                findViewById<SeekBar>(R.id.sbHotspotX).progress / 100f,
-                findViewById<SeekBar>(R.id.sbHotspotY).progress / 100f,
-            )
-            refreshPreview()
         }
 
         findViewById<SeekBar>(R.id.sbCursorSize).setOnSeekBarChangeListener(
@@ -244,11 +168,11 @@ class SettingsActivity : AppCompatActivity() {
             },
         )
 
-        bindColorSpinner(R.id.spFillColor) { color ->
+        bindSpinner(R.id.spFillColor, cursorColors) { color ->
             SettingsStore.cursorFillColor = color
             refreshPreview()
         }
-        bindColorSpinner(R.id.spOutlineColor) { color ->
+        bindSpinner(R.id.spOutlineColor, cursorColors) { color ->
             SettingsStore.cursorOutlineColor = color
             refreshPreview()
         }
@@ -296,6 +220,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnResetCalibration).setOnClickListener {
             SettingsStore.setCalibration(0, 0)
+            InputAccessibilityService.instance?.refreshCursor()
             Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show()
         }
     }
@@ -311,10 +236,13 @@ class SettingsActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
         }
 
-    private fun bindColorSpinner(id: Int, onColor: (Int) -> Unit) {
+    private fun <T> bindSpinner(id: Int, options: List<T>, select: (T) -> Unit) {
         findViewById<Spinner>(id).onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, itemId: Long) {
-                if (!loading) onColor(cursorColors[position])
+                if (!loading && position in options.indices) {
+                    select(options[position])
+                    InputAccessibilityService.instance?.refreshCursor()
+                }
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -347,24 +275,14 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvScrollSensitivityValue).text =
             getString(R.string.value_decimal, SettingsStore.scrollSensitivity)
 
-        findViewById<RadioGroup>(R.id.rgRightButton).check(
-            when (SettingsStore.rightButtonAction) {
-                "back" -> R.id.rbRightBack
-                "none" -> R.id.rbRightNone
-                else -> R.id.rbRightContext
-            },
+        findViewById<Spinner>(R.id.spRightButton).setSelection(
+            rightButtons.indexOf(SettingsStore.rightButtonAction).coerceAtLeast(0),
         )
-        findViewById<RadioGroup>(R.id.rgMiddleButton).check(
-            if (SettingsStore.middleButtonAction == "none") R.id.rbMiddleNone else R.id.rbMiddleRecents,
+        findViewById<Spinner>(R.id.spMiddleButton).setSelection(
+            middleButtons.indexOf(SettingsStore.middleButtonAction).coerceAtLeast(0),
         )
-
-        findViewById<RadioGroup>(R.id.rgCursorShape).check(
-            when (SettingsStore.cursorShape) {
-                "compact" -> R.id.rbShapeCompact
-                "dot" -> R.id.rbShapeDot
-                "crosshair" -> R.id.rbShapeCrosshair
-                else -> R.id.rbShapeClassic
-            },
+        findViewById<Spinner>(R.id.spCursorShape).setSelection(
+            shapes.indexOf(SettingsStore.cursorShape).coerceAtLeast(0),
         )
         val size = SettingsStore.cursorSizeDp
         findViewById<SeekBar>(R.id.sbCursorSize).progress = size - 16
@@ -382,17 +300,27 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvOutlineWidthValue).text =
             getString(R.string.value_decimal, SettingsStore.cursorOutlineWidthDp)
 
+        loadHotspot()
+        loading = false
+        refreshPreview()
+    }
+
+    private fun loadHotspot() {
+        val style = SettingsStore.cursorStyle()
         val hotspotX = (style.hotspotX * 100f).toInt()
         val hotspotY = (style.hotspotY * 100f).toInt()
         findViewById<SeekBar>(R.id.sbHotspotX).progress = hotspotX
         findViewById<SeekBar>(R.id.sbHotspotY).progress = hotspotY
         findViewById<TextView>(R.id.tvHotspotXValue).text = getString(R.string.value_percent, hotspotX)
         findViewById<TextView>(R.id.tvHotspotYValue).text = getString(R.string.value_percent, hotspotY)
-        refreshPreview()
-        loading = false
     }
 
     private fun refreshPreview() {
         findViewById<CursorPreviewView>(R.id.cursorPreview).setStyle(SettingsStore.cursorStyle())
+        if (!loading) InputAccessibilityService.instance?.refreshCursor()
+    }
+
+    companion object {
+        const val EXTRA_CURSOR = "showCursor"
     }
 }

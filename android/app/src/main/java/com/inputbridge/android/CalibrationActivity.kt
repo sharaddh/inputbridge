@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.inputbridge.android.settings.SettingsStore
+import com.inputbridge.android.service.InputAccessibilityService
 import kotlin.math.roundToInt
 
 class CalibrationView @JvmOverloads constructor(
@@ -106,7 +107,7 @@ class CalibrationActivity : AppCompatActivity() {
         SettingsStore.init(this)
         applyAppTheme()
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_calibration)
+        showLayout(R.layout.activity_calibration)
 
         val view = findViewById<CalibrationView>(R.id.calibrationView)
         val offsetView = findViewById<TextView>(R.id.tvCalibrationOffset)
@@ -121,12 +122,14 @@ class CalibrationActivity : AppCompatActivity() {
 
         showOffset()
         view.onTap = { dx, dy ->
-            SettingsStore.setCalibration(dx, dy)
+            SettingsStore.setCalibration(SettingsStore.calibrationOffsetX + dx, SettingsStore.calibrationOffsetY + dy)
+            InputAccessibilityService.instance?.refreshCursor()
             showOffset()
             Toast.makeText(this, R.string.toast_calibration_saved, Toast.LENGTH_SHORT).show()
         }
         findViewById<Button>(R.id.btnResetCalibration).setOnClickListener {
             SettingsStore.setCalibration(0, 0)
+            InputAccessibilityService.instance?.refreshCursor()
             view.clearTap()
             showOffset()
         }
