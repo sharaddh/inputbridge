@@ -31,15 +31,15 @@ object SettingsStore {
     }
 
     var deviceName: String
-        get() = string("device_name", "This phone")
-        set(value) = put { putString("device_name", value) }
+        get() = string("device_name", android.os.Build.MODEL ?: "Android phone")
+        set(value) = put { putString("device_name", value.filterNot { it.isISOControl() }.trim().take(48)) }
 
     var themeMode: String
         get() = string("theme_mode", "system")
         set(value) = put { putString("theme_mode", value) }
 
     var pointerRateHz: Int
-        get() = int("pointer_rate_hz", 60).coerceIn(30, 120)
+        get() = int("pointer_rate_hz", 120).takeIf { it == 30 || it == 60 || it == 120 } ?: 120
         set(value) = put { putInt("pointer_rate_hz", value.coerceIn(30, 120)) }
 
     var scrollDirection: Int
@@ -72,7 +72,6 @@ object SettingsStore {
             put { putString("cursor_shape", value) }
             when (value) {
                 "dot", "crosshair" -> setHotspot(0.5f, 0.5f)
-                "compact" -> setHotspot(0.1f, 0f)
                 else -> setHotspot(0f, 0f)
             }
         }
