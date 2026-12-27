@@ -1,469 +1,340 @@
 package com.inputbridge.android.service
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import com.inputbridge.android.ime.Navigation
 import com.inputbridge.android.input.CoordinateMapper
+import com.inputbridge.android.input.CursorRenderer
+import com.inputbridge.android.input.GestureQueue
+import com.inputbridge.android.input.LatestPoint
+import com.inputbridge.android.input.Pixel
 import com.inputbridge.android.input.PointerMetrics
+import com.inputbridge.android.input.PointerOptions
+import com.inputbridge.android.input.PointerSample
+import com.inputbridge.android.net.Route
 import com.inputbridge.android.settings.SettingsStore
 import org.json.JSONObject
-import kotlin.math.abs
-import kotlin.math.min
+import java.lang.ref.WeakReference
+import kotlin.math.hypot
 
 class InputAccessibilityService : AccessibilityService() {
-    private var pendingButton = ""
-    private var cursorView: View? = null
-    private var cursorParams: WindowManager.LayoutParams? = null
-    private var cursorVisible = false
-    private var windowManager: WindowManager? = null
-    private var currentStyle = SettingsStore.CursorStyle("classic", 28, Color.WHITE, Color.rgb(25, 28, 32), 2f, 0f, 0f)
-    @Volatile private var latestX = 0.5f
-    @Volatile private var latestY = 0.5f
-    @Volatile private var calibrationOffsetX = 0
-    @Volatile private var calibrationOffsetY = 0
-    private var pendingX = 0.5f
-    private var pendingY = 0.5f
-    private var pendingMoveReceivedMono = 0L
-    private var hasPendingMove = false
-    private var frameScheduled = false
-    private var pendingWheel = 0
-    private var pendingWheelHorizontal = false
-    private var wheelScheduled = false
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val choreographer = Choreographer.getInstance()
-    private lateinit var mapper: CoordinateMapper
+    private data class Press(val point: Pixel, val time: Long)
+
+    private val main = Handler(Looper.getMainLooper())
     private val metrics = PointerMetrics()
-    private val wakeLock by lazy(LazyThreadSafetyMode.NONE) {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "InputBridge:InputWake")
-    }
+    private val pending = LatestPoint()
+    private val pressed = mutableMapOf<String, Press>()
+    private lateinit var choreographer: Choreographer
+    private val gestures = GestureQueue(this, metrics) { current(it) && !BridgeRuntime.locked() }
+    private lateinit var manager: WindowManager
+    private lateinit var mapper: CoordinateMapper
+    private lateinit var options: PointerOptions
+    private lateinit var power: PowerManager
+    private var cursor: CursorRenderer? = null
+    private var latest = PointerSample(0.5f, 0.5f, 0L)
+    private var lastWakeCheck = 0L
+    @Volatile private var route = Route()
+    private var prepared: Route? = null
+    @Volatile var pointerReady = false
+        private set
 
-    private val frameCallback = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            var x = 0f
-            var y = 0f
-            var receivedMono = 0L
-            var hasMove = false
-            synchronized(this@InputAccessibilityService) {
-                frameScheduled = false
-                if (hasPendingMove) {
-                    x = pendingX
-                    y = pendingY
-                    receivedMono = pendingMoveReceivedMono
-                    hasPendingMove = false
-                    hasMove = true
-                }
-            }
-            if (hasMove) {
-                applyCursorPosition(x, y)
-                val latency = (System.nanoTime() - receivedMono) / 1_000_000L
-                if (latency > 250L) metrics.stale() else metrics.frame(latency)
-            }
-        }
-    }
-
-    private val wheelRunnable = Runnable {
-        var delta = 0
-        var horizontal = false
-        synchronized(this) {
-            wheelScheduled = false
-            delta = pendingWheel
-            horizontal = pendingWheelHorizontal
-            pendingWheel = 0
-            pendingWheelHorizontal = false
-        }
-        if (delta == 0) return@Runnable
-        val direction = SettingsStore.scrollDirection
-        val sensitivity = SettingsStore.scrollSensitivity
-        val distance = (min(abs(delta), 3) * 0.16f * sensitivity).coerceIn(0.06f, 0.42f)
-        val from = latestPoint()
-        if (horizontal) {
-            val toRight = if (direction >= 0) delta > 0 else delta < 0
-            val toX = (from.first + if (toRight) distance else -distance).coerceIn(0f, 1f)
-            dispatchSwipe(from.first, from.second, toX, from.second, 130)
+    private val frame = Choreographer.FrameCallback {
+        val owner = route
+        val sample = synchronized(this) {
+            if (prepared === owner) pending.take() else null
+        } ?: return@FrameCallback
+        if (!current(owner) || sample.receivedNs < latest.receivedNs) return@FrameCallback
+        val now = System.nanoTime()
+        if (now > sample.deadlineNs) {
+            metrics.stale()
         } else {
-            val upward = if (direction >= 0) delta > 0 else delta < 0
-            val toY = (from.second + if (upward) distance else -distance).coerceIn(0f, 1f)
-            dispatchSwipe(from.first, from.second, from.first, toY, 130)
+            wakeIfNeeded()
+            move(sample)
+            metrics.frame((now - sample.receivedNs) / 1_000_000L)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        SettingsStore.init(applicationContext)
+        BridgeRuntime.init(this)
+        choreographer = Choreographer.getInstance()
+        manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        power = getSystemService(Context.POWER_SERVICE) as PowerManager
         mapper = CoordinateMapper(this)
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        loadInputSettings()
+        options = PointerOptions.load(null)
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = this
-        serviceInfo = AccessibilityServiceInfo().apply {
-            flags = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-            eventTypes = 0
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-        }
-        refreshMetrics()
-        loadInputSettings()
-        addCursor()
-        setCursorVisible(BridgeRuntime.mouseRouting())
+        reference = WeakReference(this)
+        installCursor()
+        setRoute(BridgeRuntime.status.route)
+        BridgeRuntime.invalidateCapabilities()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        cancelPending()
+        if (route.mouse) BridgeRuntime.stopClient("Accessibility interrupted. Reconnect to continue.")
+    }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        mainHandler.post {
-            refreshMetrics()
-            rebuildCursor(SettingsStore.cursorStyle())
-        }
+        cancelPending()
+        removeCursor()
+        installCursor()
+        refreshCursor()
     }
 
     override fun onDestroy() {
+        if (instance === this) {
+            reference.clear()
+            if (route.mouse) BridgeRuntime.stopClient("Accessibility stopped. Enable it before reconnecting.")
+        }
+        route = Route()
+        cancelPending()
+        main.removeCallbacksAndMessages(null)
         removeCursor()
-        instance = null
+        BridgeRuntime.invalidateCapabilities()
         super.onDestroy()
     }
 
-    fun handle(payload: JSONObject) {
-        wakeScreen()
-        when (payload.optString("action", "")) {
-            "release_all" -> {
-                pendingButton = ""
-                setCursorVisible(false)
-            }
-            "move" -> {
-                val x = payload.optDouble("x", latestX.toDouble()).toFloat().coerceIn(0f, 1f)
-                val y = payload.optDouble("y", latestY.toDouble()).toFloat().coerceIn(0f, 1f)
-                synchronized(this) {
-                    latestX = x
-                    latestY = y
-                    if (hasPendingMove) metrics.coalesced()
-                    pendingX = x
-                    pendingY = y
-                    pendingMoveReceivedMono = System.nanoTime()
-                    hasPendingMove = true
-                    metrics.received()
-                    metrics.queueDepth(if (frameScheduled) 1 else 0)
-                }
-                scheduleFrame()
-            }
-            "down" -> {
-                pendingButton = payload.optString("button", "left")
-                updateLatest(payload)
-            }
-            "up" -> {
-                updateLatest(payload)
-                val button = if (pendingButton.isNotEmpty()) pendingButton else payload.optString("button", "left")
-                pendingButton = ""
-                val point = latestPoint()
-                when (button) {
-                    "left" -> tap(point.first, point.second, 90)
-                    "right" -> when (SettingsStore.rightButtonAction) {
-                        "back" -> globalAction(GLOBAL_ACTION_BACK)
-                        "none" -> Unit
-                        else -> tap(point.first, point.second, 550)
-                    }
-                    "middle" -> when (SettingsStore.middleButtonAction) {
-                        "recents" -> globalAction(GLOBAL_ACTION_RECENTS)
-                        else -> Unit
-                    }
-                    "back" -> globalAction(GLOBAL_ACTION_BACK)
-                }
-            }
-            "wheel" -> queueWheel(payload.optInt("delta", 0), payload.optBoolean("shift", false))
-        }
+    private fun cancelPending() {
+        choreographer.removeFrameCallback(frame)
+        pending.take()
+        pressed.clear()
+        gestures.clear()
     }
 
-    fun handleKey(payload: JSONObject) {
-        if (payload.optString("action") != "down") return
-        wakeScreen()
-        mainHandler.post {
-            when (payload.optInt("vk", -1)) {
-                3 -> performGlobalAction(GLOBAL_ACTION_HOME)
-                4, 27 -> performGlobalAction(GLOBAL_ACTION_BACK)
-                187 -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+    private fun current(owner: Route) = owner.mouse && route === owner &&
+        BridgeRuntime.status.route === owner && instance === this
+
+    @Synchronized fun setRoute(request: Route) {
+        route = request
+        prepared = null
+        pending.take()
+        main.post {
+            if (route !== request || instance !== this) return@post
+            choreographer.removeFrameCallback(frame)
+            gestures.clear()
+            pressed.clear()
+            configureCursor()
+            // A fast first move can arrive before this UI task runs. Keep
+            // that point, and display it with the new route's settings.
+            synchronized(this) {
+                if (current(request)) {
+                    prepared = request
+                    if (pending.hasPoint()) choreographer.postFrameCallback(frame)
+                }
             }
         }
     }
 
-    private fun wakeScreen() {
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        if (pm.isInteractive) return
+    fun refreshCursor() {
+        main.post {
+            if (instance !== this) return@post
+            if (cursor == null) installCursor()
+            configureCursor()
+        }
+    }
+
+    private fun configureCursor() {
+        mapper.refresh()
+        options = PointerOptions.load(BridgeRuntime.preferences)
+        cursor?.apply {
+            configure(options)
+            val active = current(route)
+            visibility = if (active) View.VISIBLE else View.GONE
+            val params = layoutParams as WindowManager.LayoutParams
+            val requested = if (active) minOf(route.pointerRateHz, SettingsStore.pointerRateHz) else 0
+            val display = display
+            val rate = if (requested > 60 && display != null) {
+                val mode = display.mode
+                display.supportedModes.asSequence()
+                    .filter { it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight }
+                    .map { it.refreshRate }
+                    .filter { it > 61f && it <= requested + 0.5f }
+                    .maxOrNull() ?: 0f
+            } else 0f
+            if (params.preferredRefreshRate != rate) {
+                params.preferredRefreshRate = rate
+                // This is a display hint. Only change the window at route or settings changes.
+                runCatching { manager.updateViewLayout(this, params) }
+            }
+        }
+        if (current(route)) move(latest)
+    }
+
+    /** Network thread. A high-rate move stream owns one slot and one display callback. */
+    @Synchronized fun handle(payload: JSONObject, owner: Route, deadlineNs: Long) {
+        if (!current(owner)) return
+        val sample = PointerSample(payload.getDouble("x").toFloat(), payload.getDouble("y").toFloat(),
+            System.nanoTime(), deadlineNs)
+        val action = payload.getString("action")
+        if (action == "move") {
+            metrics.received()
+            if (pending.offer(sample)) {
+                metrics.queueDepth(1)
+                if (prepared === owner) choreographer.postFrameCallback(frame)
+            } else metrics.coalesced()
+            return
+        }
+        main.post {
+            if (!current(owner) || BridgeRuntime.locked()) return@post
+            if (System.nanoTime() > sample.deadlineNs) {
+                pressed.clear()
+                metrics.stale()
+                return@post
+            }
+            wakeIfNeeded()
+            val point = move(sample)
+            val button = payload.optString("button")
+            when (action) {
+                "down" -> pressed[button] = Press(point, payload.getLong("tCaptureMonoNs"))
+                "up" -> {
+                    val press = pressed.remove(button) ?: return@post
+                    click(owner, button, press, point, payload.getLong("tCaptureMonoNs"), deadlineNs)
+                }
+                "wheel" -> {
+                    val nativeHorizontal = payload.optBoolean("horizontal")
+                    val horizontal = nativeHorizontal || payload.optBoolean("shift")
+                    val delta = payload.getInt("delta") * options.direction * if (nativeHorizontal) -1 else 1
+                    gestures.wheel(owner, deadlineNs, point, delta, horizontal, mapper.area, options.sensitivity)
+                }
+            }
+        }
+    }
+
+    private fun move(sample: PointerSample): Pixel {
+        val point = mapper.area.point(sample.x, sample.y, options.offsetX, options.offsetY)
+        if (sample.receivedNs >= latest.receivedNs) {
+            latest = sample
+            cursor?.move(point)
+        }
+        return point
+    }
+
+    private fun click(owner: Route, button: String, press: Press, point: Pixel, time: Long, deadlineNs: Long) {
+        when (button) {
+            "left" -> {
+                val duration = (time - press.time) / 1_000_000L
+                val distance = hypot((point.x - press.point.x).toDouble(), (point.y - press.point.y).toDouble())
+                if (distance > ViewConfiguration.get(this).scaledTouchSlop) {
+                    gestures.swipe(owner, deadlineNs, press.point, point, duration.coerceIn(70L, 300L))
+                } else {
+                    cursor?.click(point)
+                    val longPress = ViewConfiguration.getLongPressTimeout().toLong()
+                    gestures.tap(owner, deadlineNs, point, if (duration >= longPress) longPress + 80L else 42L)
+                }
+            }
+            "right" -> when (options.right) {
+                "back" -> global(GLOBAL_ACTION_BACK)
+                "context", "context_menu" -> gestures.tap(owner, deadlineNs, point,
+                    ViewConfiguration.getLongPressTimeout() + 100L)
+            }
+            "middle" -> when (options.middle) {
+                "recents" -> global(GLOBAL_ACTION_RECENTS)
+                "home" -> global(GLOBAL_ACTION_HOME)
+            }
+            "back" -> global(GLOBAL_ACTION_BACK)
+            "forward" -> global(GLOBAL_ACTION_RECENTS)
+        }
+    }
+
+    fun navigate(action: Navigation, owner: Route) {
+        if (!owner.keyboard || route !== owner || BridgeRuntime.status.route !== owner) return
+        wakeIfNeeded()
+        global(when (action) {
+            Navigation.BACK -> GLOBAL_ACTION_BACK
+            Navigation.HOME -> GLOBAL_ACTION_HOME
+            Navigation.RECENTS -> GLOBAL_ACTION_RECENTS
+        })
+    }
+
+    private fun global(action: Int) {
+        if (performGlobalAction(action)) metrics.gesture()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeIfNeeded() {
+        // Check once per second at most. Never wake a locked, secured device.
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWakeCheck < 1000) return
+        lastWakeCheck = now
+        if (power.isInteractive || BridgeRuntime.locked()) return
         runCatching {
-            @Suppress("DEPRECATION")
-            val wl = wakeLock
-            if (!wl.isHeld) wl.acquire(2500L)
+            power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "InputBridge:InputWake").acquire(2500L)
         }
     }
 
     fun pointerStats(): Map<String, Any> {
-        val result = metrics.snapshot().toMutableMap()
-        result["usable_bounds"] = "${mapper.usableLeft},${mapper.usableTop},${mapper.usableRight},${mapper.usableBottom}"
-        return result
+        val area = mapper.area
+        return metrics.snapshot() + ("usable_bounds" to
+            "${area.left},${area.top},${area.right},${area.bottom}")
     }
 
-    fun refreshCursor() {
-        mainHandler.post {
-            refreshMetrics()
-            loadInputSettings()
-            rebuildCursor(currentStyle)
-        }
-    }
-
-    fun setCursorVisible(visible: Boolean) {
-        mainHandler.post {
-            cursorVisible = visible
-            val view = cursorView
-            if (view == null) {
-                if (visible) addCursor()
-                return@post
-            }
-            view.visibility = if (visible) View.VISIBLE else View.GONE
-            if (visible) applyCursorPosition(latestX, latestY)
-        }
-    }
-
-    private fun loadInputSettings() {
-        currentStyle = SettingsStore.cursorStyle()
-        calibrationOffsetX = SettingsStore.calibrationOffsetX
-        calibrationOffsetY = SettingsStore.calibrationOffsetY
-    }
-
-    private fun updateLatest(payload: JSONObject) {
-        val x = payload.optDouble("x", latestX.toDouble()).toFloat().coerceIn(0f, 1f)
-        val y = payload.optDouble("y", latestY.toDouble()).toFloat().coerceIn(0f, 1f)
-        latestX = x
-        latestY = y
-        if (cursorVisible) mainHandler.post { applyCursorPosition(x, y) }
-    }
-
-    private fun latestPoint(): Pair<Float, Float> = latestX to latestY
-
-    private fun scheduleFrame() {
-        var post = false
-        synchronized(this) {
-            if (!frameScheduled && cursorVisible) {
-                frameScheduled = true
-                post = true
-            }
-        }
-        if (post) mainHandler.post { choreographer.postFrameCallback(frameCallback) }
-    }
-
-    private fun globalAction(action: Int) {
-        mainHandler.post {
-            if (performGlobalAction(action)) metrics.gesture()
-        }
-    }
-
-    private fun queueWheel(delta: Int, horizontal: Boolean) {
-        if (delta == 0) return
-        synchronized(this) {
-            pendingWheel = (pendingWheel + delta.coerceIn(-3, 3)).coerceIn(-3, 3)
-            pendingWheelHorizontal = horizontal
-            if (!wheelScheduled) {
-                wheelScheduled = true
-                mainHandler.post(wheelRunnable)
-            }
-        }
-    }
-
-    private fun tap(xNorm: Float, yNorm: Float, duration: Long) {
-        mainHandler.post { dispatchTap(xNorm, yNorm, duration) }
-    }
-
-    private fun dispatchTap(xNorm: Float, yNorm: Float, duration: Long) {
-        val point = physicalPoint(xNorm, yNorm)
-        val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, duration)
-        if (dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)) {
-            metrics.gesture()
-        }
-    }
-
-    private fun dispatchSwipe(x1Norm: Float, y1Norm: Float, x2Norm: Float, y2Norm: Float, duration: Long) {
-        val start = physicalPoint(x1Norm, y1Norm)
-        val end = physicalPoint(x2Norm, y2Norm)
-        val path = Path().apply {
-            moveTo(start.first.toFloat(), start.second.toFloat())
-            lineTo(end.first.toFloat(), end.second.toFloat())
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
-            .build()
-        if (dispatchGesture(gesture, null, null)) metrics.gesture()
-    }
-
-    private fun targetPoint(xNorm: Float, yNorm: Float): Pair<Int, Int> =
-        mapper.point(xNorm, yNorm, calibrationOffsetX, calibrationOffsetY)
-
-    private fun physicalPoint(xNorm: Float, yNorm: Float): Pair<Int, Int> =
-        targetPoint(xNorm, yNorm)
-
-    private fun refreshMetrics() {
-        mapper.refresh()
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-    }
-
-    private fun cursorSizePx(style: SettingsStore.CursorStyle): Int =
-        (style.sizeDp * resources.displayMetrics.density).toInt().coerceAtLeast(12)
-
-    private fun addCursor() {
-        rebuildCursor(SettingsStore.cursorStyle())
-    }
-
-    private fun rebuildCursor(style: SettingsStore.CursorStyle) {
-        removeCursor()
-        refreshMetrics()
-        currentStyle = style
-        val manager = windowManager ?: return
-        val density = resources.displayMetrics.density
-        val width = cursorSizePx(style)
-        val height = (width * 1.15f).toInt().coerceAtLeast(width)
+    private fun installCursor() {
+        if (cursor != null) return
         val types = mutableListOf(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
-        if (Settings.canDrawOverlays(this)) {
-            types.add(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-        }
-        var lastError: Throwable? = null
+        if (Settings.canDrawOverlays(this)) types.add(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         for (type in types) {
-            val view = object : View(this@InputAccessibilityService) {
-                override fun onDraw(canvas: Canvas) {
-                    drawCursor(canvas, width, height, density, style)
-                }
+            val view = CursorRenderer(this).apply {
+                visibility = View.GONE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             val params = WindowManager.LayoutParams(
-                width,
-                height,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.LEFT
+                gravity = Gravity.TOP or Gravity.START
+                if (type == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) alpha = 0.75f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setFitInsetsTypes(0)
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
-            val result = runCatching { manager.addView(view, params) }
-            if (result.isSuccess) {
-                cursorView = view
-                cursorParams = params
-                view.visibility = if (cursorVisible) View.VISIBLE else View.GONE
-                applyCursorPosition(latestX, latestY)
+            if (runCatching { manager.addView(view, params) }.isSuccess) {
+                cursor = view
+                pointerReady = true
+                BridgeRuntime.invalidateCapabilities()
                 return
             }
-            lastError = result.exceptionOrNull()
-            runCatching { manager.removeView(view) }
         }
-        BridgeRuntime.log("Cursor overlay failed: ${lastError?.message ?: "no window type available"}")
-    }
-
-    private fun drawCursor(canvas: Canvas, width: Int, height: Int, density: Float, style: SettingsStore.CursorStyle) {
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = style.fillColor
-            this.style = Paint.Style.FILL
-        }
-        val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = style.outlineColor
-            this.style = Paint.Style.STROKE
-            strokeWidth = (style.outlineWidthDp * density).coerceAtLeast(0f)
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
-        }
-        when (style.shape) {
-            "dot" -> {
-                val radius = min(width, height) / 2f - outline.strokeWidth
-                canvas.drawCircle(width / 2f, height / 2f, radius.coerceAtLeast(1f), fill)
-                if (outline.strokeWidth > 0f) {
-                    canvas.drawCircle(width / 2f, height / 2f, radius.coerceAtLeast(1f), outline)
-                }
-            }
-            "crosshair" -> {
-                val cx = width / 2f
-                val cy = height / 2f
-                canvas.drawLine(cx, 0f, cx, height.toFloat(), outline)
-                canvas.drawLine(0f, cy, width.toFloat(), cy, outline)
-                canvas.drawCircle(cx, cy, 3f * density, fill)
-            }
-            "compact" -> {
-                val arrow = Path().apply {
-                    moveTo(2f, 2f)
-                    lineTo(2f, height * 0.66f)
-                    lineTo(width * 0.3f, height * 0.46f)
-                    lineTo(width * 0.5f, height * 0.82f)
-                    lineTo(width * 0.66f, height * 0.75f)
-                    lineTo(width * 0.46f, height * 0.4f)
-                    lineTo(width * 0.72f, height * 0.38f)
-                    close()
-                }
-                canvas.drawPath(arrow, fill)
-                if (outline.strokeWidth > 0f) canvas.drawPath(arrow, outline)
-            }
-            else -> {
-                val arrow = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(0f, height * 0.76f)
-                    lineTo(width * 0.26f, height * 0.56f)
-                    lineTo(width * 0.43f, height * 0.94f)
-                    lineTo(width * 0.62f, height * 0.86f)
-                    lineTo(width * 0.45f, height * 0.49f)
-                    lineTo(width * 0.78f, height * 0.47f)
-                    close()
-                }
-                canvas.drawPath(arrow, fill)
-                if (outline.strokeWidth > 0f) canvas.drawPath(arrow, outline)
-            }
-        }
-    }
-
-    private fun applyCursorPosition(xNorm: Float, yNorm: Float) {
-        if (!cursorVisible) return
-        val view = cursorView ?: return
-        val params = cursorParams ?: return
-        val manager = windowManager ?: return
-        val style = currentStyle
-        val point = physicalPoint(xNorm, yNorm)
-        val hotspotX = (style.hotspotX * params.width).toInt()
-        val hotspotY = (style.hotspotY * params.height).toInt()
-        params.x = (point.first - hotspotX).coerceIn(
-            mapper.usableLeft - hotspotX,
-            mapper.usableRight - (params.width - hotspotX),
-        )
-        params.y = (point.second - hotspotY).coerceIn(
-            mapper.usableTop - hotspotY,
-            mapper.usableBottom - (params.height - hotspotY),
-        )
-        runCatching { manager.updateViewLayout(view, params) }
+        BridgeRuntime.log("Cursor unavailable. Check the optional overlay permission.")
     }
 
     private fun removeCursor() {
-        val view = cursorView ?: return
-        val manager = windowManager ?: return
-        runCatching { manager.removeView(view) }
-        cursorView = null
-        cursorParams = null
+        pointerReady = false
+        cursor?.let { runCatching { manager.removeViewImmediate(it) } }
+        cursor = null
     }
 
     companion object {
-        var instance: InputAccessibilityService? = null
-            private set
+        @Volatile private var reference = WeakReference<InputAccessibilityService>(null)
+        val instance: InputAccessibilityService? get() = reference.get()
     }
 }

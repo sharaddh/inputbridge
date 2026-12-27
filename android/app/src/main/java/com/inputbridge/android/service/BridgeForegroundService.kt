@@ -1,76 +1,98 @@
 package com.inputbridge.android.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.content.IntentFilter
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.inputbridge.android.MainActivity
 import com.inputbridge.android.R
 
 class BridgeForegroundService : Service() {
+    private val listener: (BridgeRuntime.Status) -> Unit = { state ->
+        if (state.link == BridgeRuntime.LinkState.STOPPED) {
+            stopSelf()
+        } else {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification(state))
+        }
+    }
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF &&
+                getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+            ) {
+                BridgeRuntime.stopClient("Phone locked. Reconnect after unlocking.")
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        BridgeRuntime.init(this)
+        val manager = getSystemService(NotificationManager::class.java)
+        manager?.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "InputBridge", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Keyboard and mouse connection"
+            },
+        )
+        startForeground(NOTIFICATION_ID, notification(BridgeRuntime.status))
+        ContextCompat.registerReceiver(this, screen, IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        BridgeRuntime.addListener(listener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        BridgeRuntime.startClient(this)
-        return START_STICKY
+        if (intent?.action == ACTION_STOP) BridgeRuntime.stopClient()
+        if (BridgeRuntime.status.link == BridgeRuntime.LinkState.STOPPED) stopSelf(startId)
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        BridgeRuntime.stopClient()
+        BridgeRuntime.removeListener(listener)
+        unregisterReceiver(screen)
+        if (BridgeRuntime.status.link != BridgeRuntime.LinkState.STOPPED) BridgeRuntime.stopClient()
         super.onDestroy()
     }
 
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "InputBridge", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Keyboard and mouse bridge status"
-                }
-            )
+    private fun notification(state: BridgeRuntime.Status): Notification {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
+        val stop = PendingIntent.getService(this, 1,
+            Intent(this, BridgeForegroundService::class.java).setAction(ACTION_STOP), flags)
+        val label = when (state.link) {
+            BridgeRuntime.LinkState.CONNECTING -> R.string.state_connecting
+            BridgeRuntime.LinkState.PAIRED -> R.string.state_paired
+            BridgeRuntime.LinkState.CONNECTED -> R.string.state_connected
+            BridgeRuntime.LinkState.STOPPED -> R.string.state_not_connected
         }
-    }
-
-    private fun buildNotification(): Notification {
-        val intent = Intent(this, MainActivity::class.java)
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val pending = PendingIntent.getActivity(this, 0, intent, flags)
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("InputBridge active")
-            .setContentText("Connected to the paired laptop")
-            .setContentIntent(pending)
+            .setSmallIcon(R.drawable.ic_bridge)
+            .setContentTitle(getString(R.string.app_name) + " · " + getString(label))
+            .setContentText(state.message)
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, getString(R.string.disconnect), stop).build())
             .build()
     }
 
     companion object {
         private const val CHANNEL_ID = "inputbridge"
         private const val NOTIFICATION_ID = 1
+        private const val ACTION_STOP = "com.inputbridge.android.DISCONNECT"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, BridgeForegroundService::class.java))
-        }
-
-        fun stop(context: Context) {
-            context.stopService(Intent(context, BridgeForegroundService::class.java))
         }
     }
 }
