@@ -1,6 +1,16 @@
-# Release artifacts
+# Distribution notes
 
-QR-only Touch Pointer MVP v0.3.1-fix built on 2026-11-22 from the current source.
+**0.4.0 is a source revision.** Build the desktop and phone from the same revision. The artifacts listed below are historical 0.3 builds with an incompatible, superseded pairing scheme. Do not distribute them as current versions.
+
+For a new Windows or Linux build, see the [Windows instructions](../windows/README.md) and [Linux instructions](../linux/README.md). For a signed Android build, configure your own keystore and passwords in the ignored `android/local.properties` using the field names in [the example](../android/local.properties.example). Keep signing material outside the public site and source control. Run `sh gradlew :app:assembleRelease` from `android`, or use `.\gradlew.bat :app:assembleRelease` in PowerShell. Without signing values, the release output is unsigned.
+
+Before publication, verify signatures, hashes and the [on-device tests](../docs/TEST_PLAN.md) against the files you actually intend to share.
+
+---
+
+# Archived 0.3 artifacts
+
+QR-only Touch Pointer MVP v0.3.1-fix built on 2026-11-22 from the November source.
 
 ## Windows
 

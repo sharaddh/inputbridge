@@ -1,78 +1,85 @@
 # InputBridge
 
-InputBridge is a Windows 11 + Android companion app that routes a physical keyboard/mouse between the laptop and an Android phone.
+Use a Windows or Linux computer’s keyboard and mouse on an Android phone over local Wi-Fi. Select the keyboard, mouse or both. Connecting and reconnecting always leave input on the computer until you explicitly switch.
 
-**Status:** QR-only Touch Pointer MVP v0.3.1-fix built on 2026-11-22.
+**0.4.0 source tree** · Build both sides from the same revision. The archived 0.3 packages use an incompatible pairing protocol that exposed the pairing credential. Do not reuse those packages or codes. This checkout contains no new distribution builds.
 
-[Download the latest Windows ZIP and Android APKs from GitHub Releases](https://github.com/sharaddh/inputbridge/releases/latest).
+## Setup
 
-## Release artifacts
+1. Start the desktop app using the instructions below. Connect both devices to a trusted Wi-Fi network or phone hotspot that allows devices to communicate.
+2. Build and install the Android companion. Tap **Scan laptop QR** and grant camera and local network access when prompted. Scan the private code on the computer within five minutes.
+3. For mouse control, enable **InputBridge** under Android Accessibility. For typing, enable and select the **InputBridge keyboard**. Enable both for all shortcuts. Use the keyboard’s switch button to return to your usual keyboard.
+4. Once the desktop reports readiness, choose **Keyboard + mouse**, **Keyboard only** or **Mouse only**. The default switch shortcut is **Shift + Caps Lock**.
+5. Press **Caps Lock** while controlling the phone to return. **Ctrl + Alt + F12** is the Windows emergency return. Linux users can also leave the control window.
 
-| Platform | GitHub Release asset | Notes |
-| --- | --- | --- |
-| Windows | `InputBridge-Windows.zip` | Extract the folder, keep `_internal/` beside `InputBridge.exe`, then run the EXE. |
-| Android | `InputBridge-release.apk` | Signed with a self-signed evaluation certificate. |
-| Android | `InputBridge-debug.apk` | Debug-signed, useful for development. |
+### Windows
 
-SHA-256 checksums are recorded in `release/README_RELEASE.md` and `FINAL_BUILD_STATUS.md`.
+Use Windows 11 with Python 3.11 or newer and the Tcl/Tk component. From the repository root in PowerShell, run
 
-## What works in this MVP
-
-- Windows shows a QR code containing its LAN IP, port `27123`, and a one-time 128-bit HMAC pairing key.
-- Android scans that QR with the camera (ZXing embedded) and connects automatically — no manual IP, no 6-digit code.
-- Windows hosts the TCP server; the phone becomes the client.
-- Windows control panel: Laptop / Both / Keyboard-only / Mouse-only / Pause modes, connection status, new-QR and disconnect buttons, settings, log panel, system tray.
-- Windows input capture: low-level keyboard/mouse hooks with routing-aware suppression, bounded queue, worker thread, watchdog, and fail-safe return to Laptop mode.
-- Hotkeys: `Shift+CapsLock` toggles phone mode; in Phone mode `CapsLock` alone also returns to Laptop; `Ctrl+Alt+F12` is the emergency local-return shortcut.
-- Android input injection: taps/swipes/scrolls through the Accessibility service; text/navigation through the InputBridge IME. A visual cursor overlay follows the Windows mouse in Phone mode and stays hidden otherwise. Capabilities auto-refresh after the IME is selected.
-- Touch Pointer pipeline: latest-value pointer slot, 60 Hz paced sender (30/120 Hz configurable), Choreographer frame pacing, hotspot-aware cursor overlay, calibration screen, WindowMetrics/Insets mapping, and latest-point taps/scrolls.
-- Redesigned Windows and Android UI: one primary action, setup checklist, Diagnostics, personalization for theme/device name/scroll/buttons/cursor, and status-only telemetry.
-- Transport security: QR pairing remains HMAC-signed protocol v1; input/control messages use protocol v2 AES-256-GCM with key derived from the QR token, plus sequence/timestamp replay checks.
-
-## Quick start
-
-1. Download `InputBridge-release.apk` from the latest GitHub Release and install it on the Android device, or install it with `adb install -r InputBridge-release.apk`.
-2. On Android, open InputBridge and enable the Accessibility service. Select the **InputBridge** keyboard when you want to type from the phone.
-3. Download and extract `InputBridge-Windows.zip` from the latest GitHub Release, then run `InputBridge.exe` on Windows.
-4. Tap **Scan laptop QR** in the Android app and point the camera at the QR on the Windows screen.
-5. After the phone connects, press **Switch to Phone** (or use `Shift+CapsLock`). Connection alone does not start routing, and the cursor appears only while Phone mode includes mouse routing. Use **EMERGENCY: Laptop** or `Ctrl+Alt+F12` to restore local input immediately.
-6. Tap **New QR** on Windows to rotate the key and invalidate the current phone link.
-
-Both devices must be on the same trusted local network.
-
-## Build from source
-
-Windows:
 ```powershell
-cd windows
-python -m PyInstaller --clean --noconfirm InputBridge.spec
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r windows\requirements.txt
+$env:PYTHONPATH = "$PWD\windows\src"
+.\.venv\Scripts\python.exe -m inputbridge.app
 ```
 
-Android:
-```powershell
+See [Windows setup and packaging](windows/README.md) for the tray, shortcut behavior and how to build a standalone folder later.
+
+### Linux
+
+Install Python 3.11 or newer with Tk and venv. Use an X11 session or XWayland. For saved pairing, install the Secret Service client and unlock your desktop keyring. See [Linux setup](linux/README.md) for package names and limitations.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r linux/requirements.txt
+. .venv/bin/activate
+sh linux/run.sh
+```
+
+Keep InputBridge focused to use its shortcuts. Linux captures from an explicit control window. Switching away restores local control.
+
+### Android
+
+Use Android Studio or JDK 21 with Android SDK Platform 37, Build Tools 36.0.0 and Platform Tools. Set `ANDROID_HOME` or put your own `sdk.dir` in the ignored `android/local.properties`. The Gradle wrapper selects Gradle 9.6.0.
+
+```sh
 cd android
-.\gradlew.bat assembleDebug
+sh gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Debug builds need no signing setup. To build a signed release APK, copy `android/local.properties.example` to `android/local.properties`, set the Android SDK path and your own keystore values, then run:
-```powershell
-.\gradlew.bat assembleRelease
-```
+In PowerShell, replace `sh gradlew` with `.\gradlew.bat`. Android 8 (API 26) or later is required. A camera is needed for first pairing. A debug build needs no release key. See [signing and release notes](release/README_RELEASE.md) when preparing a distribution build.
 
-The original workspace used Java 21, Android SDK Platform 36, and Gradle 9.6.0 via the wrapper.
+## Controls
 
-## Tests
+| Input | Android action |
+| --- | --- |
+| Shift + Caps Lock | Switch between computer and preferred phone mode |
+| Caps Lock while on phone | Return input to the computer |
+| Ctrl + C / V / X / A | Copy, paste, cut or select all in the active editor |
+| Ctrl + Z / Y or Ctrl + Shift + Z | Undo or redo in supporting editors |
+| Ctrl + Shift + V | Paste as plain text where supported |
+| Super (Windows key) or Super + D | Home |
+| Alt + Tab or Super + Tab | Recent apps |
+| Escape | Back |
+| Left click / hold / drag | Tap, long press or swipe on release |
+| Right click / middle click | Configurable long press or Back, and recent apps or Home |
+| Wheel / Shift + wheel | Vertical or horizontal touch scrolling |
 
-```powershell
-cd windows
-$env:PYTHONPATH='src'
-python -m unittest discover -s tests -p 'test_*.py' -v
-```
+Copy and paste use the phone clipboard. Clipboard contents never sync between devices. Navigation needs accessibility. The selected keyboard handles text in focused Android editors. The OS or individual apps may reserve shortcuts. The visible pointer triggers touch gestures, so native mouse hover and continuous native dragging are unavailable.
 
-## Safety and limits
+## Connection and pointer tips
 
-- Default is Laptop mode; errors and disconnects fail back to local input.
-- Use only on a **trusted local network**. Pairing is HMAC-signed and input traffic is AES-256-GCM encrypted, but there is no TLS, device identity registry, or production key management.
-- Touch Pointer is an accessibility-gesture compatibility layer with hotspot-aware cursor rendering and calibration. It is not native Android mouse support: no true hover, drag, wheel, or right-click semantics in all apps. No arbitrary Android system-key injection or secure-desktop/UAC coverage.
-- The release signing certificate is for evaluation only, not Play Store or production distribution.
-- See `docs/SECURITY.md` for the gap between MVP controls and production requirements.
+- Select the computer’s Wi-Fi address on Home if a VPN or another adapter appears first. The desktop listens on that one local IPv4 address, normally TCP port 27123. If needed, allow the app through the private-network firewall. Avoid guest networks that isolate clients.
+- After an interruption, the phone retries with the saved identity. Use **Reconnect to laptop** after an intentional disconnect and **Start listening** on the computer if needed. Pair again if the computer’s address changed or either device forgot the pairing.
+- New installations allow up to 120 position updates per second. Both devices cap the rate. A lower existing preference is preserved. Set both limits to 120 Hz for the highest rate or lower the limit if the network struggles.
+- Desktop Diagnostics shows measured movement rate and acknowledgment round trips. Phone diagnostics shows display callback delay. Neither measures end-to-end cursor latency. Network scheduling, screen refresh and gesture dispatch take time.
+- The arrow tip, or the center of a dot or crosshair, marks the tap. Use phone Settings to align the hotspot or reset calibration. Enable desktop pointer overrides only if you want the computer’s style, buttons and scroll settings for this route.
+
+## Engineering
+
+- [Architecture and lifecycle](docs/TRD.md)
+- [Pairing, privacy and security limits](docs/SECURITY.md)
+- [Wire protocol](protocol/README.md)
+- [Checks and on-device test plan](docs/TEST_PLAN.md)
+- [Static landing page](landing-page/README.md)

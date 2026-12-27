@@ -1,3 +1,5 @@
+> **Archived November 2026 build report.** This describes 0.3 binaries only. The current [0.4 source and setup](README.md) use a new pairing protocol. Do not install the archived binaries with the current code.
+
 # Final build status
 
 Date: 2026-11-22
