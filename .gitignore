@@ -9,6 +9,10 @@ android/.idea/
 
 windows/build/
 windows/dist/
+linux/build/
+linux/dist/
+.venv/
+landing-page/downloads/
 
 release/inputbridge-release.jks
 release/InputBridge-Windows/
