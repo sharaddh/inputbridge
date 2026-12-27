@@ -1,6 +1,7 @@
 import ctypes
 import threading
 import unittest
+from unittest.mock import patch
 import sys
 from pathlib import Path
 
@@ -38,10 +39,10 @@ class TestInputHotkeys(unittest.TestCase):
         capture.set_routing(True, True)
         capture._stop.clear()
 
-        original_get_key_state = input_capture.user32.GetKeyState
-        original_call_next = input_capture.user32.CallNextHookEx
-        input_capture.user32.GetKeyState = lambda vk: 0
-        input_capture.user32.CallNextHookEx = lambda *args: 0
+        native = patch.object(input_capture, "user32")
+        api = native.start()
+        self.addCleanup(native.stop)
+        api.CallNextHookEx.return_value = 0
 
         def event(vk: int, down: bool = True) -> None:
             flags = 0 if down else input_capture.LLKHF_UP
@@ -49,27 +50,25 @@ class TestInputHotkeys(unittest.TestCase):
             message = input_capture.WM_KEYDOWN if down else input_capture.WM_KEYUP
             capture._keyboard_proc(0, message, ctypes.addressof(struct))
 
-        try:
-            for _ in range(2):
-                event(input_capture.VK_SHIFT)
-                event(input_capture.VK_CAPITAL)
-                event(input_capture.VK_CAPITAL, False)
-                event(input_capture.VK_SHIFT, False)
-            event(input_capture.VK_CONTROL)
-            event(input_capture.VK_MENU)
-            event(input_capture.VK_F12)
-            self.assertTrue(done.wait(1))
-            self.assertTrue(emergency.wait(1))
-            self.assertEqual(len(toggles), 2)
-
-            done.clear()
+        for _ in range(2):
+            event(input_capture.VK_SHIFT)
             event(input_capture.VK_CAPITAL)
             event(input_capture.VK_CAPITAL, False)
-            self.assertTrue(done.wait(1))
-            self.assertEqual(len(toggles), 3)
-        finally:
-            input_capture.user32.GetKeyState = original_get_key_state
-            input_capture.user32.CallNextHookEx = original_call_next
+            event(input_capture.VK_SHIFT, False)
+        event(input_capture.VK_CONTROL)
+        event(input_capture.VK_MENU)
+        event(input_capture.VK_F12)
+        self.assertTrue(done.wait(1))
+        self.assertTrue(emergency.wait(1))
+        self.assertEqual(len(toggles), 2)
+        self.assertEqual(capture.routing(), (False, False))
+
+        capture.set_routing(True, True)
+        done.clear()
+        event(input_capture.VK_CAPITAL)
+        event(input_capture.VK_CAPITAL, False)
+        self.assertTrue(done.wait(1))
+        self.assertEqual(len(toggles), 3)
 
 
 if __name__ == "__main__":
