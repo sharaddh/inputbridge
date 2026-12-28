@@ -1,35 +1,19 @@
-"""Focused, unprivileged input surface for Linux desktops running Tk on X11/XWayland."""
+"""Focused fallback for compositors without the native global backend."""
 from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
 
 from inputbridge.capture import Capture, VK_CAPITAL
+from inputbridge.linux_keys import virtual_key
 
 
-_KEYSYM = {
-    "Shift_L": 0xA0, "Shift_R": 0xA1, "Control_L": 0xA2, "Control_R": 0xA3,
-    "Alt_L": 0xA4, "Alt_R": 0xA5, "Meta_L": 0x5B, "Meta_R": 0x5C,
-    "Super_L": 0x5B, "Super_R": 0x5C, "ISO_Level3_Shift": 0xA5,
-    "BackSpace": 8, "Tab": 9, "ISO_Left_Tab": 9, "Return": 13, "KP_Enter": 13,
-    "Pause": 19, "Caps_Lock": 20, "Escape": 27, "space": 32,
-    "Prior": 33, "Next": 34, "End": 35, "Home": 36, "Left": 37,
-    "Up": 38, "Right": 39, "Down": 40, "Insert": 45, "Delete": 46,
-    "Scroll_Lock": 145, "XF86Back": 166, "XF86HomePage": 172,
-    **{f"F{i}": 0x6F + i for i in range(1, 25)},
-    **{f"KP_{i}": 0x60 + i for i in range(10)},
-}
 _BUTTONS = {1: "left", 2: "middle", 3: "right", 8: "back", 9: "forward"}
 
 
-def virtual_key(keysym: str) -> int:
-    if len(keysym) == 1 and keysym.isascii() and keysym.isalnum():
-        return ord(keysym.upper())
-    # Printable punctuation and non-Latin characters carry their actual text.
-    return _KEYSYM.get(keysym, 0xE7)
-
-
 class LinuxCapture(Capture):
+    focused_only = True
+
     def __init__(self, root: tk.Tk, on_toggle, on_emergency, on_error=None) -> None:
         super().__init__(on_toggle, on_emergency, on_error)
         self.root = root
@@ -73,6 +57,7 @@ class LinuxCapture(Capture):
         self._owners.clear()
         self._modifiers.clear()
         self._shortcuts_down.clear()
+        self._switch_keys.clear()
         self._forwarded_buttons.clear()
         self._super = None
         self._altgr = False
@@ -118,7 +103,7 @@ class LinuxCapture(Capture):
         locked = bool(event.state & 0x02)
         # Tk consumes the shortcut but X11 still toggles the local lock bit.
         # Retain the case the user had before the switch, including Shift.
-        if (self._route[0] and self._caps_before_switch is not None and locked != self._caps_before_switch
+        if (self._route[0] and locked != bool(self._caps_before_switch)
                 and not self._altgr and len(text) == 1 and text.isalpha()):
             swapped = text.swapcase()
             if len(swapped) == 1:
@@ -214,7 +199,7 @@ class LinuxCapture(Capture):
             title = "Keyboard and mouse" if keyboard else "Mouse"
             label = canvas.create_text(0, 0, text=f"{title} on Android", fill="#EFF6FF",
                                        font=("Sans", 20, "bold"))
-            hint = canvas.create_text(0, 0, text="Press Caps Lock to return to this computer",
+            hint = canvas.create_text(0, 0, text="Repeat your switch shortcut or leave this window to return",
                                       fill="#B1BCCF", font=("Sans", 12))
             def resize(event):
                 canvas.coords(label, event.width / 2, event.height / 2 - 18)
@@ -230,7 +215,7 @@ class LinuxCapture(Capture):
             info = ttk.Frame(window, padding=28)
             info.pack(expand=True, fill=tk.BOTH)
             ttk.Label(info, text="Typing on Android", style="Title.TLabel").pack()
-            ttk.Label(info, text="Keep this window focused. Press Caps Lock to return.",
+            ttk.Label(info, text="Repeat your switch shortcut or leave this window to return.",
                       style="Muted.TLabel").pack(pady=12)
             ttk.Button(info, text="Return to computer", command=self.on_emergency,
                        style="Primary.TButton").pack()
