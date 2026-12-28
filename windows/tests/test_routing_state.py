@@ -67,8 +67,10 @@ class TestInputHotkeys(unittest.TestCase):
         done.clear()
         event(input_capture.VK_CAPITAL)
         event(input_capture.VK_CAPITAL, False)
-        self.assertTrue(done.wait(1))
-        self.assertEqual(len(toggles), 3)
+        self.assertFalse(done.is_set())
+        self.assertEqual(len(toggles), 2)
+        self.assertTrue(capture._phone_caps)
+        self.assertEqual(capture.routing(), (True, True))
 
 
 if __name__ == "__main__":

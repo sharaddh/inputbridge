@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 
-DEFAULTS = {"toggle": "Shift+CapsLock", "emergency": "Ctrl+Alt+F12"}
+DEFAULTS = {"toggle": "Shift+CapsLock",
+            "emergency": "Ctrl+Alt+Esc" if sys.platform.startswith("linux") else "Ctrl+Alt+F12"}
 MODIFIER_KEYS = {
     0x10: "Shift", 0xA0: "Shift", 0xA1: "Shift",
     0x11: "Ctrl", 0xA2: "Ctrl", 0xA3: "Ctrl",
@@ -50,7 +52,7 @@ def validate(toggle: str, emergency: str) -> list[str]:
         elif normalize(text) in _RESERVED:
             errors.append(f"{label} conflicts with a reserved shortcut.")
     binding = parse(toggle)
-    if (normalize(toggle) == normalize(emergency)
+    if (normalize(toggle) == normalize(emergency) or normalize(emergency) == DEFAULTS["toggle"]
             or (binding and binding[1] == "F12" and {"Ctrl", "Alt"} <= binding[0])):
         errors.append("Keep the toggle separate from the emergency shortcuts.")
     return errors

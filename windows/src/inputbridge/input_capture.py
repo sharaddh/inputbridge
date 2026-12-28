@@ -37,6 +37,7 @@ else:
     WNDCLASSW = wt.WNDCLASSW
 
 IS_WINDOWS = sys.platform == "win32"
+IS_WINE = IS_WINDOWS and hasattr(ctypes.windll.ntdll, "wine_get_version")
 user32 = kernel32 = winmm = None
 
 WH_KEYBOARD_LL = 13
@@ -175,6 +176,7 @@ class InputCapture(Capture):
         self._hwnd: int | None = None
         self._cursor_decrements = 0
         self._timer_active = False
+        self._pending_caps: int | None = None
         self._screen = (0, 0, 1, 1)
         self._refresh_screen()
 
@@ -343,6 +345,21 @@ class InputCapture(Capture):
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
     def _key(self, info: KBDLLHOOKSTRUCT, down: bool) -> bool:
+        if IS_WINE:
+            # Wine's X11 driver synchronizes lock LEDs by inserting a synthetic
+            # Caps down/up pair with one timestamp just before another key.
+            # Resolve the pending press when the next event disambiguates it.
+            # Native Windows keeps its ordinary immediate hook path.
+            caps = int(info.vkCode) == VK_CAPITAL
+            if self._pending_caps is not None:
+                stamp, self._pending_caps = self._pending_caps, None
+                if caps and not down and stamp == int(info.time):
+                    return True
+                if self._available:
+                    self._process_key(VK_CAPITAL, True)
+            if caps and down and self._available and (self._route[0] or self._mods() == {"Shift"}):
+                self._pending_caps = int(info.time)
+                return True
         return self._process_key(int(info.vkCode), down, int(info.scanCode))
 
     def _mouse_proc(self, nCode: int, wParam: int, lParam: int) -> int:
@@ -379,6 +396,8 @@ class InputCapture(Capture):
             return ""
         state = (ctypes.c_ubyte * 256)()
         user32.GetKeyboardState(state)
+        # Capture applies the phone's own Caps Lock after layout translation.
+        state[VK_CAPITAL] = 0
         for code, name in MODIFIER_KEYS.items():
             pressed = name in mods if code in (VK_CONTROL, VK_MENU, VK_SHIFT) else code in self._modifiers
             state[code] = 0x80 if pressed else 0
