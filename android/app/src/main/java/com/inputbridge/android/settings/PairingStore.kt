@@ -48,6 +48,7 @@ internal class PairingStore(context: Context) {
         val encoder = Base64.getEncoder()
         val value = JSONObject()
             .put("host", config.host).put("port", config.port)
+            .put("hotspot", config.hotspot)
             .put("pin", encoder.encodeToString(config.pin))
             .put("key", encoder.encodeToString(config.key))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -66,7 +67,8 @@ internal class PairingStore(context: Context) {
         val host = value.getString("host")
         require(QrPayload.validHost(host))
         return QrConfig(host, value.getInt("port"), decoder.decode(value.getString("pin")),
-            decoder.decode(value.getString("key"))).also { require(it.enrolled) }
+            decoder.decode(value.getString("key")), value.optString("hotspot").ifEmpty { null })
+            .also { require(it.enrolled) }
     }
 
     fun clear() {
