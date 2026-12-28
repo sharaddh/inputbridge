@@ -1,8 +1,8 @@
 # Distribution notes
 
-## InputBridge 0.4.0
+## InputBridge 0.4.2
 
-The local `0.4.0/` folder contains the three apps, a [quick start](0.4.0/README.txt), SHA-256 checksums and a ZIP with all three apps. Use the versioned folder only. The 0.3 packages in the parent folder have an incompatible pairing scheme. Keep the keystore and all local configuration private.
+The local `0.4.2/` folder contains the three apps, a [quick start](0.4.2/README.txt), SHA-256 checksums and a ZIP with all three apps. Use the versioned folder only. The 0.3 packages in the parent folder have an incompatible pairing scheme. Keep the keystore and all local configuration private.
 
 ### Portable desktop builds
 
@@ -10,10 +10,10 @@ Use a clean virtual environment with Python and Tk on the target platform. Run t
 
 ```sh
 python -m pip install -r windows/requirements.txt pyinstaller==6.22.3
-python -m PyInstaller --clean --noconfirm --distpath release/0.4.0 --workpath windows/build/portable scripts/portable.spec
+python -m PyInstaller --clean --noconfirm --distpath release/0.4.2 --workpath windows/build/portable scripts/portable.spec
 ```
 
-For Linux, change the work path to `linux/build/portable`. The packaged x86-64 builds used Python 3.13.18, cryptography 51.0.1 and CFFI 2.1.1. For Linux, the choice of Python, wheels and system libraries affects the minimum glibc version. This build uses the manylinux_2_28 cryptography wheel. For folder builds, see the [Windows instructions](../windows/README.md) and [Linux instructions](../linux/README.md).
+For Linux, install the [native build dependencies](../linux/README.md#running-from-source) and change the work path to `linux/build/portable`. The spec builds both native helpers. The global controls in these binaries require glibc 2.34 or newer and the matching desktop libraries. The packaged x86-64 builds used Python 3.13.18, cryptography 51.0.1 and CFFI 2.1.1. For Linux, the choice of Python, wheels and system libraries affects the minimum glibc version. This build uses the manylinux_2_28 cryptography wheel. For folder builds, see the [Windows instructions](../windows/README.md) and [Linux instructions](../linux/README.md).
 
 ### Android release build
 
@@ -21,13 +21,13 @@ For a signed Android build, configure your own keystore and passwords in the ign
 
 ### Assemble the ZIP and local download page
 
-Put the signed APK, Windows executable, Linux executable, `README.txt` and `THIRD-PARTY-NOTICES.txt` in `release/0.4.0/`. Run the following from the repository root with Python 3.11 or newer.
+Put the signed APK, Windows executable, Linux executable, `README.txt` and `THIRD-PARTY-NOTICES.txt` in `release/0.4.2/`. Run the following from the repository root with Python 3.11 or newer.
 
 ```sh
 python3 scripts/package_release.py
-cd release/0.4.0
+cd release/0.4.2
 sha256sum -c SHA256SUMS.txt
-sha256sum -c InputBridge-0.4.0-All.zip.sha256
+sha256sum -c InputBridge-0.4.2-All.zip.sha256
 ```
 
 The script reads the Android version, creates fresh checksums, verifies each ZIP entry against the input files and stages the [local download page](../landing-page/README.md) in `landing-page/build/`. It does not publish anything. The ZIP keeps the Linux execute bit for extractors that support Unix permissions.

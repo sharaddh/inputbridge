@@ -1,0 +1,3 @@
+31a72aff86df96fb6fd220ee174fc456a7e842886530fd6d3911e37bc607ff0a  InputBridge-0.4.2-Android.apk
+e2c87bca6ce788e5e683ba9191b9781428cc44861e2708eeea7c65cf585c0974  InputBridge-0.4.2-Linux-x86_64
+bc6fb882e429b078eb11b4a4325f4973eb9e4bbce4ab5374e1a333f929bc3470  InputBridge-0.4.2-Windows-x64.exe
