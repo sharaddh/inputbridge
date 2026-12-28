@@ -107,7 +107,7 @@ class SettingsView(ttk.Frame):
             builder(tab.inner)
 
         bar = ttk.Frame(host, style="TFrame")
-        bar.pack(fill=tk.X, pady=(s["sm"], s["md"]))
+        bar.pack(side=tk.BOTTOM, before=notebook, fill=tk.X, pady=(s["sm"], s["md"]))
         self.status_var = tk.StringVar(value="Changes are saved on this device only.")
         ttk.Label(bar, textvariable=self.status_var, style="Muted.TLabel").pack(side=tk.LEFT)
         ttk.Button(bar, text="Save settings", style="Primary.TButton", command=self._save).pack(side=tk.RIGHT)
@@ -154,8 +154,10 @@ class SettingsView(ttk.Frame):
             self._check(startup, "Show switch notifications", "notifications")
         else:
             self._section(parent, "Linux controls",
-                          "Use the switch shortcut while this window is focused. Changing windows returns control. "
-                          "Your desktop may reserve some shortcuts such as Alt+Tab and Super.")
+                          "Keep the InputBridge window focused on this desktop. Leaving it restores local control."
+                          if self.actions.get("focused_capture") else
+                          "Switch from any window while connected. Only the selected devices go to the phone. "
+                          "Locking the phone or losing the connection restores local control.")
 
         profile = self._section(parent, "Profile", "A profile applies a ready-made routing and input preset.")
         self._combo(profile, "Profile", "profile", tuple((name.title(), name) for name in PROFILES))
@@ -168,7 +170,7 @@ class SettingsView(ttk.Frame):
             "Keyboard shortcuts",
             "Enter a key with optional Ctrl, Alt, Shift or Win modifiers.",
         )
-        for label, key in (("Toggle", "toggle_shortcut_display"), ("Emergency return", "emergency_shortcut_display")):
+        for label, key in (("Keyboard + mouse", "toggle_shortcut_display"), ("Emergency return", "emergency_shortcut_display")):
             row = ttk.Frame(section, style="TFrame")
             row.pack(fill=tk.X, pady=(0, s["xs"]))
             ttk.Label(row, text=label, style="TLabel", width=20, anchor=tk.W).pack(side=tk.LEFT, padx=(0, s["sm"]))
@@ -188,9 +190,10 @@ class SettingsView(ttk.Frame):
 
         self._section(
             parent,
-            "Getting back",
-            "Saving applies your bindings immediately. Caps Lock alone returns input while phone control is active. "
-            "Ctrl+Alt+F12 is always a backup where the operating system allows it.",
+            "Switch one device",
+            "Shift + Caps Lock + backtick (`) switches the keyboard. Shift + backtick switches the mouse. "
+            "Hold the keys together, then release. Repeat the same shortcut to return. "
+            "Caps Lock by itself changes letter case.",
         )
         self._section(parent, "On Android",
                       "Use Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+A, Ctrl+Z and Ctrl+Y in editable text. "
@@ -335,8 +338,8 @@ class SettingsView(ttk.Frame):
             return
         toggle = self.vars["toggle_shortcut_display"].get()
         emergency = self.vars["emergency_shortcut_display"].get()
-        self.toggle_preview.configure(text=f"Toggle preview: {normalize(toggle) or 'none'}")
-        self.emergency_preview.configure(text=f"Emergency preview: {normalize(emergency) or 'none'}")
+        self.toggle_preview.configure(text=f"Keyboard + mouse   {normalize(toggle) or 'none'}")
+        self.emergency_preview.configure(text=f"Emergency return   {normalize(emergency) or 'none'}")
         errors = validate_shortcuts(toggle, emergency)
         p = self.theme.palette
         self.shortcut_error.configure(text="\n".join(errors), foreground=p.danger if errors else p.muted)

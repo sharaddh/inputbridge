@@ -118,8 +118,9 @@ class DiagnosticsView(ttk.Frame):
             if not self.disabled_label.winfo_manager():
                 self.disabled_label.pack(before=self._safety, anchor=tk.W, pady=(0, self.theme.spacing["md"]))
 
-    def set_status(self, connected, paired, port, device_name, listening, host) -> None:
-        self.link_var.set("Connected over TLS" if connected else "Listening" if listening else "Stopped")
+    def set_status(self, connected, paired, port, device_name, listening, host, hotspot="") -> None:
+        self.link_var.set("Connected over TLS" if connected else f"Connecting to hotspot {hotspot}:{port}"
+                          if hotspot else "Listening" if listening else "Stopped")
         self.pair_var.set("Phone paired" if paired else "No paired phone")
         self.device_var.set(f"{device_name}    ·    {host}:{port}" if host else "No local network")
 

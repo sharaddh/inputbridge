@@ -23,13 +23,17 @@ class TestDesktop(unittest.TestCase):
             mock = patch(name, return_value=result)
             mock.start()
             self.addCleanup(mock.stop)
-        self.app = InputBridgeApp()
+        # Tk event generation explicitly exercises the focused fallback. Never
+        # register shortcuts with the test runner's own Wayland session.
+        with patch("inputbridge.linux_native.backend", return_value=None):
+            self.app = InputBridgeApp()
         self.root = self.app.root
         self.failures = []
         self.root.report_callback_exception = lambda kind, exc, trace: self.failures.append(exc)
         self.addCleanup(self.app._on_close)
         self.capture = self.app.controller.capture
         self.capture.start()
+        self.capture.set_available(True)
         self.root.update()
         self.root.focus_force()
         self.root.update()
@@ -63,6 +67,70 @@ class TestDesktop(unittest.TestCase):
         button.invoke()
         self.assertFalse(self.app.server.listening)
         self.assertFalse(self.app.home.code.find_all())
+
+    def test_qr_and_emergency_button_fit_short_and_narrow_tiles(self):
+        self.app.server.port = 0
+        self.app.session.start()
+        self.app._refresh()
+        self.root.minsize(1, 1)  # Tiling compositors can ignore the requested minimum.
+        home = self.app.home
+        for geometry in ("645x289", "520x480", "645x533", "830x700"):
+            with self.subTest(geometry=geometry):
+                self.root.geometry(geometry)
+                self.root.update()
+                for widget, parent in ((home.code, home.page.canvas), (self.app.return_button, self.root)):
+                    self.assertTrue(widget.winfo_ismapped())
+                    self.assertGreaterEqual(widget.winfo_rooty(), parent.winfo_rooty())
+                    self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                         parent.winfo_rooty() + parent.winfo_height())
+                    self.assertEqual(widget.winfo_width(), widget.winfo_reqwidth())
+                self.assertEqual(home.code.winfo_width(), home.code.winfo_height())
+                self.assertGreaterEqual(home.code.winfo_width(), 135)
+                for widget in (*home.keys, *home.network_actions.winfo_children()):
+                    self.assertEqual(widget.winfo_width(), widget.winfo_reqwidth())
+        self.assertTrue(self.app.header.winfo_ismapped())
+
+    def test_new_qr_returns_to_top_but_countdown_preserves_scroll(self):
+        self.app.server.port = 0
+        self.app.session.start()
+        self.app._refresh()
+        self.root.update()
+        canvas = self.app.home.page.canvas
+        canvas.yview_moveto(1)
+        self.root.update()
+        before = canvas.yview()
+        self.assertGreater(before[0], 0)
+        self.app.server._expires -= 2
+        self.app._refresh()
+        self.root.update()
+        self.assertEqual(canvas.yview(), before)
+        self.app.session.forget(renew=True)
+        self.app._refresh()
+        self.root.update()
+        self.assertEqual(canvas.yview()[0], 0)
+        self.assertTrue(self.app.home.code.find_all())
+
+    def test_hotspot_needs_explicit_confirmation_and_checks_for_address_changes(self):
+        app = self.app
+        app.server.host = "10.12.13.14"
+        app._refresh()
+        with patch("inputbridge.app.hotspot_gateway", return_value="10.12.13.1"), \
+                patch("inputbridge.app.simpledialog.askstring", return_value=None) as dialog, \
+                patch.object(app.session, "listen") as start:
+            app.home.hotspot_button.invoke()
+            start.assert_not_called()
+            self.assertEqual(dialog.call_args.kwargs["initialvalue"], "10.12.13.1")
+            dialog.return_value = "10.12.13.1"
+            app.home.hotspot_button.invoke()
+            start.assert_called_once_with("10.12.13.1")
+
+            def changed(*args, **kwargs):
+                app.server.host = "10.120.13.28"
+                return "10.12.13.1"
+
+            dialog.side_effect = changed
+            app.home.hotspot_button.invoke()
+            self.assertEqual(start.call_count, 1)
 
     def test_settings_apply_real_bindings_profile_and_validation(self):
         self.app._open_settings("Appearance")
@@ -146,7 +214,7 @@ class TestDesktop(unittest.TestCase):
     def test_switch_shortcut_preserves_letter_case_for_both_lock_states(self):
         from types import SimpleNamespace
         cap = self.capture
-        cap.on_toggle = lambda: cap.set_routing(True, False, 5)
+        cap.on_mode_toggle = lambda mode: cap.set_routing(True, False, 5)
         for initial in (False, True):
             self.root.focus_force()
             self.root.update()
@@ -185,7 +253,11 @@ class TestDesktop(unittest.TestCase):
         for action in ("down", "up", "wheel"):
             event = self.capture.events.next(0, threading.Event())
             self.assertEqual((event["action"], event["x"], event["y"]), (action, 1.0, 0.0))
-        window.event_generate("<KeyPress-Caps_Lock>")
+        window.event_generate("<KeyPress-Shift_L>")
+        window.event_generate("<KeyPress-grave>")
+        window.event_generate("<KeyRelease-grave>")
+        window.event_generate("<KeyRelease-Shift_L>")
+        self.root.update()
         self.capture.sync()
         self.root.update()
         self.assertIsNone(self.capture.surface)
