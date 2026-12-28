@@ -1,6 +1,16 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+    backend=wayland
+elif [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${DISPLAY:-}" ]; then
+    backend=x11
+else
+    backend=
+fi
+if [ -n "$backend" ] && ! make -s -C "$root/linux/native" "$backend"; then
+    echo "Native shortcuts could not be built. See linux/README.md for the required packages." >&2
+fi
 if ! python3 -c "import tkinter" 2>/dev/null; then
     # A developer can keep a matching Tcl/Tk runtime here on a minimal host.
     tk="$root/linux/build/tk/lib"
