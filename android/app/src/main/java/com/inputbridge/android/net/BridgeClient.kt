@@ -5,12 +5,13 @@ import com.inputbridge.android.qr.QrConfig
 import com.inputbridge.android.qr.QrPayload
 import org.json.JSONObject
 import java.io.IOException
+import java.net.BindException
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.net.ssl.SSLHandshakeException
 
 /**
  * One worker owns the socket and protocol state. A new TCP connection always
@@ -29,8 +30,9 @@ class BridgeClient(private var config: QrConfig, private val events: Events) {
     private val running = AtomicBoolean()
     @Volatile private var worker: Thread? = null
     @Volatile private var socket: Socket? = null
+    @Volatile private var waiting: ServerSocket? = null
     @Volatile private var deadline = Long.MAX_VALUE
-    private var retryDelay = 500L
+    private val retry = ConnectionRetry()
 
     val isRunning get() = running.get()
 
@@ -41,6 +43,7 @@ class BridgeClient(private var config: QrConfig, private val events: Events) {
 
     fun stop() {
         running.set(false)
+        runCatching { waiting?.close() }
         runCatching { socket?.close() }
         worker?.interrupt()
     }
@@ -63,25 +66,35 @@ class BridgeClient(private var config: QrConfig, private val events: Events) {
             }
         }, "bridge-link-watchdog").apply { isDaemon = true; start() }
         try {
-            events.connecting("Connecting to laptop…")
+            events.connecting(if (config.hotspot == null) "Connecting to ${config.host}:${config.port}…"
+                else "Waiting for ${config.host} on this phone’s hotspot (${config.hotspot}:${config.port})…")
             while (running.get()) {
+                retry.phase = ConnectionRetry.Phase.DIALING
+                val decision: ConnectionRetry.Decision
                 try {
                     connect()
-                } catch (error: SSLHandshakeException) {
-                    // A Wi-Fi change can interrupt the handshake, too. Never
-                    // retry a certificate failure or relax the pinned identity.
+                    // connect() returns normally only on cancellation or a
+                    // desktop disconnect. Neither should initiate a retry.
+                    break
+                } catch (e: PairingRejected) {
+                    finalMessage = e.reason
+                    break
+                } catch (error: IOException) {
+                    if (config.hotspot != null && error is BindException) {
+                        finalMessage = "Cannot listen on ${config.hotspot}:${config.port}. " +
+                            "Check the hotspot address on your computer and scan a new hotspot QR."
+                        break
+                    }
+                    // An interrupted handshake can be retried. A failed
+                    // certificate check must always stop the connection.
                     if (generateSequence<Throwable>(error) { it.cause }.take(8).any { it is CertificateException }) {
                         finalMessage = "Could not verify the laptop. Check the clock and scan a new QR."
                         break
                     }
-                } catch (e: PairingRejected) {
-                    finalMessage = e.reason
-                    break
+                    decision = retry.failure(config, error)
                 } catch (_: SecurityException) {
                     finalMessage = "Allow local network access and reconnect."
                     break
-                } catch (_: IOException) {
-                    // A temporary link failure can be retried with the same credentials.
                 } catch (_: Exception) {
                     finalMessage = "Invalid session. Update both apps and scan a new QR."
                     break
@@ -91,13 +104,17 @@ class BridgeClient(private var config: QrConfig, private val events: Events) {
                     events.route(Route(), null)
                 }
                 if (!running.get()) break
-                events.connecting("Reconnecting… Check Wi-Fi and that InputBridge is listening on the laptop.")
+                val delay = decision.delayMs
+                if (delay == null) {
+                    finalMessage = decision.message
+                    break
+                }
+                events.connecting(decision.message)
                 try {
-                    Thread.sleep(retryDelay)
+                    Thread.sleep(delay)
                 } catch (_: InterruptedException) {
                     break
                 }
-                retryDelay = (retryDelay * 2).coerceAtMost(5000L)
             }
         } finally {
             running.set(false)
@@ -106,13 +123,40 @@ class BridgeClient(private var config: QrConfig, private val events: Events) {
         }
     }
 
+    // In hotspot mode only the TCP initiator changes. Android remains the
+    // TLS client and checks the scanned certificate before sending anything.
+    private fun acceptLaptop(hotspot: String): Socket {
+        ServerSocket().use { listener ->
+            waiting = listener
+            try {
+                if (!running.get()) throw IOException()
+                listener.reuseAddress = true
+                listener.bind(InetSocketAddress(hotspot, config.port), 2)
+                val end = now() + 6000L
+                while (running.get()) {
+                    val remaining = end - now()
+                    if (remaining <= 0) break
+                    listener.soTimeout = remaining.toInt()
+                    val peer = listener.accept()
+                    if (peer.inetAddress.hostAddress == config.host) return peer
+                    peer.close()
+                }
+                throw SocketTimeoutException()
+            } finally {
+                waiting = null
+            }
+        }
+    }
+
     private fun connect() {
-        Socket().use { raw ->
+        val hotspot = config.hotspot
+        (if (hotspot != null) acceptLaptop(hotspot) else Socket()).use { raw ->
             socket = raw
             if (!running.get()) return
             deadline = now() + 6000L
             raw.tcpNoDelay = true
-            raw.connect(InetSocketAddress(config.host, config.port), 2000)
+            if (hotspot == null) raw.connect(InetSocketAddress(config.host, config.port), 2000)
+            retry.phase = ConnectionRetry.Phase.VERIFYING
             raw.soTimeout = 4000
             LaptopTrust(config.pin).connect(raw, config.host, config.port).use { tls ->
                 tls.soTimeout = 250
@@ -155,11 +199,12 @@ class BridgeClient(private var config: QrConfig, private val events: Events) {
                 val enroll = !config.enrolled
                 require(data.opt("enroll") == enroll && data.optInt("protocol") == QrPayload.VERSION)
                 if (enroll) {
-                    config = QrConfig(config.host, config.port, config.pin, Protocol.enrolledCredential(config.key, session))
+                    config = QrConfig(config.host, config.port, config.pin,
+                        Protocol.enrolledCredential(config.key, session), config.hotspot)
                 }
                 if (!running.get()) return
                 events.paired(config, "Laptop", enroll)
-                retryDelay = 500
+                retry.connected()
                 deadline = now() + Protocol.HEARTBEAT_TIMEOUT_MS
                 var lastCapabilities = ""
                 var lastHeartbeat = now()
