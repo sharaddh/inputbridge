@@ -185,7 +185,7 @@
         <p class="eyebrow">Getting started</p>
         <div class="section-title">
           <h2 id="how">From desk to phone.</h2>
-          <p>Use InputBridge 0.4.0 on both devices. You’ll need one desktop app and the Android companion.</p>
+          <p>Use InputBridge 0.4.2 on both devices. You’ll need one desktop app and the Android companion.</p>
         </div>
         <!-- release downloads -->
         <ol class="steps">
@@ -198,7 +198,7 @@
           <li>
             <svg class="icon" aria-hidden="true"><use href="#qr"/></svg>
             <h3>Pair on local Wi-Fi</h3>
-            <p>Join the same network or phone hotspot. Scan the code on your computer with InputBridge on Android. It expires after five minutes.</p>
+            <p>Scan the desktop QR on Android within five minutes. If your phone provides Wi-Fi and pairing stalls, choose Phone hotspot on the computer and scan the new code.</p>
           </li>
           <li>
             <svg class="icon" aria-hidden="true"><use href="#mouse"/></svg>
@@ -212,15 +212,17 @@
       <div>
         <p class="eyebrow">Keyboard shortcuts</p>
         <h2 id="keys">Switch in a <br>keystroke.</h2>
-        <p>Input stays on your computer until you switch. Press Caps Lock to bring it back, or change your switch shortcut in Settings.</p>
-        <p class="fine">On Linux, keep InputBridge focused. Your desktop may reserve some key combinations.</p>
+        <p>Choose which devices go to your phone. Repeat the shortcut to bring them back. Caps Lock by itself changes letter case.</p>
+        <p class="fine">Switch from any ordinary window on Windows, X11 and supported Hyprland desktops. The backtick key (`) is usually just below Esc.</p>
       </div>
       <dl class="keys">
-        <div><dt>Switch between devices</dt><dd><kbd>Shift</kbd> + <kbd>Caps Lock</kbd></dd></div>
-        <div><dt>Return to computer</dt><dd><kbd>Caps Lock</kbd></dd></div>
+        <div><dt>Keyboard and mouse</dt><dd><kbd>Shift</kbd> + <kbd>Caps Lock</kbd></dd></div>
+        <div><dt>Keyboard only</dt><dd><kbd>Shift</kbd> + <kbd>Caps Lock</kbd> + <kbd aria-label="Backtick">`</kbd></dd></div>
+        <div><dt>Mouse only</dt><dd><kbd>Shift</kbd> + <kbd aria-label="Backtick">`</kbd></dd></div>
         <div><dt>Copy or paste on Android</dt><dd><kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>V</kbd></dd></div>
         <div><dt>Open Android Home</dt><dd><kbd>Super</kbd></dd></div>
         <div><dt>Show recent apps</dt><dd><kbd>Alt</kbd> + <kbd>Tab</kbd></dd></div>
+        <div><dt>Linux emergency return</dt><dd><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Esc</kbd></dd></div>
         <div><dt>Windows emergency return</dt><dd><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F12</kbd></dd></div>
       </dl>
     </section>
@@ -233,11 +235,11 @@
         <div>
           <details>
             <summary>Which devices work together?</summary>
-            <p>You need a Windows or Linux computer and a phone running Android 8 or newer. Windows uses desktop hooks. Linux uses a focused control window on X11 or XWayland. The 0.3 apps use an older pairing format, so update both sides and scan a fresh code.</p>
+            <p>You need a Windows or Linux computer and a phone running Android 8 or newer. Native X11 and Hyprland with Lua bindings support global switches. Other Wayland desktops use a focused InputBridge window through XWayland. If you’re upgrading from 0.3, update both apps and scan a fresh code.</p>
           </details>
           <details>
             <summary>Does input go through the internet?</summary>
-            <p>The phone connects directly to the computer over your local network. The QR code lets the phone verify the computer’s certificate and pair once. Keep the code private and only scan it from a computer you trust.</p>
+            <p>The devices connect directly over your local network. The QR code lets the phone verify the computer’s certificate and pair once. Keep the code private and only scan it from a computer you trust.</p>
           </details>
           <details>
             <summary>How does a mouse work on a touchscreen?</summary>
