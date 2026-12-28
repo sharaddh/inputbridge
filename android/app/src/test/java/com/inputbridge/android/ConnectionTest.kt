@@ -1,19 +1,74 @@
 package com.inputbridge.android
 
+import com.inputbridge.android.net.ConnectionRetry
 import com.inputbridge.android.net.FrameReader
 import com.inputbridge.android.net.InputTiming
 import com.inputbridge.android.protocol.Protocol
+import com.inputbridge.android.qr.QrConfig
 import com.inputbridge.android.qr.QrPayload
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.EOFException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
+import java.util.Base64
 
 class ConnectionTest {
     private val key = ByteArray(32) { it.toByte() }
     private val session = "b".repeat(32)
+
+    @Test fun hotspotQrRequiresTwoDifferentPrivateAddressesAndAnUnprivilegedPort() {
+        fun code(phone: Int = 1, port: Int = 27123, network: Int = 10): JSONObject {
+            val data = byteArrayOf(10, 3, 4, 99, network.toByte(), 3, 4, phone.toByte(),
+                (port shr 8).toByte(), port.toByte())
+            return JSONObject().put("v", 3).put("k", "A".repeat(64))
+                .put("h", Base64.getUrlEncoder().withoutPadding().encodeToString(data))
+        }
+        val config = QrPayload.parse(code().toString())
+        assertEquals("10.3.4.99", config.host)
+        assertEquals("10.3.4.1", config.hotspot)
+        assertEquals(27123, config.port)
+        assertTrue("Phone hotspot" in ConnectionRetry().failure(config, SocketTimeoutException()).message)
+        for (bad in listOf(code(phone = 99), code(port = 0), code(port = 443), code(network = 8),
+            code().put("h", "short"), code().put("a", "192.168.1.1:27123"))) {
+            assertThrows(IllegalArgumentException::class.java) { QrPayload.parse(bad.toString()) }
+        }
+    }
+
+    @Test fun freshScanStopsRetryingAndExplainsHotspotTimeouts() {
+        val scan = QrConfig("10.0.0.15", 30303, key, key.copyOf(16))
+        val retry = ConnectionRetry()
+        val results = List(5) { retry.failure(scan, SocketTimeoutException("private exception details")) }
+        assertEquals(listOf(500L, 1000L, 2000L, 4000L, null), results.map { it.delayMs })
+        assertTrue(results.first().message.contains("2/5"))
+        assertTrue(results.all { "10.0.0.15:30303" in it.message && "firewall" in it.message })
+        assertTrue(results.none { "private exception details" in it.message })
+        assertTrue("new QR" in results.last().message)
+        assertFalse("Retrying" in results.last().message)
+    }
+
+    @Test fun failureAdviceMatchesTheStageReached() {
+        val config = QrConfig("192.168.40.5", 27123, key, key)
+        val retry = ConnectionRetry()
+        assertTrue("listening" in retry.failure(config, ConnectException()).message)
+        assertTrue("hotspot" in retry.failure(config, NoRouteToHostException()).message)
+        retry.phase = ConnectionRetry.Phase.VERIFYING
+        val handshake = retry.failure(config, SocketTimeoutException()).message
+        assertTrue("Reached" in handshake)
+        assertFalse("firewall" in handshake)
+        retry.connected()
+        val drop = retry.failure(config, EOFException())
+        assertTrue("Lost the connection" in drop.message)
+        assertEquals(500L, drop.delayMs)
+        retry.phase = ConnectionRetry.Phase.DIALING
+        val remaining = List(11) { retry.failure(config, SocketTimeoutException()) }
+        assertEquals(5000L, remaining[9].delayMs)
+        assertNull(remaining.last().delayMs)
+        assertTrue("Reconnect" in remaining.last().message)
+    }
 
     @Test fun rejectNetworkBacklogWithoutAssumingClockSynchronization() {
         val clock = InputTiming()

@@ -104,6 +104,20 @@ class AndroidUiTest {
         activity.pause().stop().destroy()
     }
 
+    @Test fun insertDeleteShortcutsAndDesktopLetterCase() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val editor = Editor(View(activity.get()))
+        EditorKeys.apply(editor, key(45).put("ctrl", true))
+        EditorKeys.apply(editor, key(45).put("shift", true))
+        EditorKeys.apply(editor, key(46).put("shift", true))
+        EditorKeys.apply(editor, key(46).put("shift", true).put("repeat", true))
+        assertEquals(listOf(android.R.id.copy, android.R.id.paste, android.R.id.cut), editor.commands)
+        EditorKeys.apply(editor, key(65).put("char", "A"))
+        EditorKeys.apply(editor, key(65).put("char", "a").put("shift", true))
+        assertEquals(listOf("A", "a"), editor.text)
+        activity.pause().stop().destroy()
+    }
+
     @Test fun editorPreservesShiftAltGrAndUnicodeWithoutTypingSuperChords() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val editor = Editor(View(activity.get()))

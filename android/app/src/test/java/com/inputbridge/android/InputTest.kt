@@ -58,6 +58,15 @@ class InputTest {
         assertEquals(Navigation.HOME, nav(68, win = true))
         assertEquals(Navigation.HOME, nav(36, editing = false))
         assertEquals(Navigation.BACK, nav(27))
+        assertEquals(Navigation.BACK, nav(37, alt = true))
+        assertEquals(Navigation.NOTIFICATIONS, nav(78, win = true))
+        assertEquals(Navigation.QUICK_SETTINGS, nav(65, win = true))
+        for ((key, action) in listOf(37 to Navigation.LEFT, 38 to Navigation.UP,
+            39 to Navigation.RIGHT, 40 to Navigation.DOWN, 13 to Navigation.SELECT)) {
+            assertEquals(action, nav(key, editing = false))
+            assertNull(nav(key, editing = true))
+            assertNull(Navigation.forKey(JSONObject().put("vk", key).put("ctrl", true), false))
+        }
         assertNull(nav(9))
         assertNull(nav(36))
         assertNull(nav(67))
