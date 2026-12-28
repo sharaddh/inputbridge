@@ -33,7 +33,8 @@ class TestSource(Capture):
 
     def chord(self, *keys):
         for vk in keys:
-            assert self._process_key(vk, True, text="é" if vk == 69 else "")
+            text = {69: "é", 65: "A" if 0xA0 in keys else "a"}.get(vk, "")
+            assert self._process_key(vk, True, text=text)
         for vk in reversed(keys):
             assert self._process_key(vk, False)
 
@@ -51,7 +52,11 @@ def main():
         raise RuntimeError("Run the integration checks without Python optimization")
     acks = []
     phases = []
-    server = BridgeServer(host="127.0.0.1", port=0, device_name="Laptop / कार्यालय")
+    hotspot = sys.argv[1] == "--hotspot"
+    if hotspot:
+        sys.argv.pop(1)
+    server = BridgeServer(host="10.254.213.41" if hotspot else "127.0.0.1",
+                          port=27123 if hotspot else 0, device_name="Laptop / कार्यालय")
     controller = BridgeController(server, capture_factory=TestSource)
     controller.configure(normalize_config(dict(pointer_rate_hz=120, override_phone=True,
                                                middle_button_action="recents", scroll_sensitivity=1.25)))
@@ -66,7 +71,7 @@ def main():
 
     server.on_message = received
     server.rotate()
-    assert server.start()
+    assert server.start("10.254.213.1" if hotspot else "")
     controller.start()
     proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -81,8 +86,11 @@ def main():
     reader.start()
     try:
         qr = server.qr_payload()
-        # The parser only accepts LAN IPs. InteropPhone forces the socket to loopback.
-        qr["a"] = f"192.168.255.255:{server.port}"
+        if hotspot:
+            assert "h" in qr and "a" not in qr
+        else:
+            # The direct test uses a private address for parsing and loopback for the socket.
+            qr["a"] = f"192.168.255.255:{server.port}"
         proc.stdin.write(json.dumps(qr, separators=(",", ":")) + "\n")
         proc.stdin.close()
         for phase in (1, 2):
@@ -98,7 +106,12 @@ def main():
                 assert source._process_key(0x14, False)
                 assert not source._process_key(0xA0, False)
             else:
-                controller.set_mode(mode)
+                assert not source._process_key(0xA0, True)
+                assert source._process_key(0x14, True)
+                assert source._process_key(0xC0, True)
+                assert source._process_key(0xC0, False)
+                assert source._process_key(0x14, False)
+                assert not source._process_key(0xA0, False)
             wait_until(lambda: controller.sm.current == mode, "Route not acknowledged", 2)
             assert source.routing() == (True, phase == 1)
             if phase == 1:
@@ -110,6 +123,13 @@ def main():
                     time.sleep(max(0, start + (i + 1) / 1000 - time.monotonic()))
                 for down in (True, False):
                     source._button("left", down, {"x": 1.0, "y": 0.0})
+                for delta in (120, -120):
+                    assert source._wheel(delta, False, {"x": 1.0, "y": 0.0})
+                source.chord(0x14)
+                source.chord(65)
+                source.chord(0xA0, 65)
+                source.chord(0x14)
+                assert source.routing() == (True, True)
                 for chord in [(0xA2, 67), (0xA2, 86), (0xA4, 9), (0x5B,)]:
                     source.chord(*chord)
             source.chord(69)
@@ -122,7 +142,7 @@ def main():
                 server.abort()
                 wait_until(lambda: not controller.capabilities, "Input survived disconnect")
                 assert source.routing() == (False, False)
-        source.chord(0x14)
+        source.chord(0xA0, 0x14, 0xC0)
         assert controller.sm.current == RoutingMode.LAPTOP
         assert source.routing() == (False, False)
         server.disconnect()

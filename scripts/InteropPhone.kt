@@ -5,6 +5,8 @@ import com.inputbridge.android.net.Route
 import com.inputbridge.android.qr.QrConfig
 import com.inputbridge.android.qr.QrPayload
 import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.security.cert.CertificateException
 import java.util.concurrent.CountDownLatch
@@ -13,9 +15,17 @@ import javax.net.ssl.SSLHandshakeException
 
 fun main() {
     val qr = QrPayload.parse(readLine())
-    val config = QrConfig("127.0.0.1", qr.port, qr.pin, qr.key)
+    val config = if (qr.hotspot != null) qr else QrConfig("127.0.0.1", qr.port, qr.pin, qr.key)
     val otherPin = qr.pin.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
-    Socket(config.host, config.port).use { raw ->
+    val initial = if (config.hotspot != null) {
+        ServerSocket().use {
+            it.reuseAddress = true
+            it.soTimeout = 4000
+            it.bind(InetSocketAddress(config.hotspot, config.port))
+            it.accept().also { peer -> check(peer.inetAddress.hostAddress == config.host) }
+        }
+    } else Socket(config.host, config.port)
+    initial.use { raw ->
         raw.soTimeout = 4000
         try {
             LaptopTrust(otherPin).connect(raw, config.host, config.port).close()
@@ -33,10 +43,13 @@ fun main() {
     var nameVerified = false
     var lastX = -1.0
     var clicks = 0
+    val wheel = mutableListOf<Int>()
+    val letters = mutableListOf<String>()
     val shortcuts = mutableListOf<Int>()
     val client = BridgeClient(config, object : BridgeClient.Events {
         override fun connecting(message: String) = Unit
         override fun paired(config: QrConfig, name: String, newlyEnrolled: Boolean) {
+            check(config.hotspot == qr.hotspot)
             if (newlyEnrolled) enrolled++
             if (name == "Laptop / कार्यालय") nameVerified = true
         }
@@ -65,6 +78,10 @@ fun main() {
                 lastX = x
                 when (payload.getString("action")) {
                     "move" -> moves++
+                    "wheel" -> {
+                        check(!payload.getBoolean("horizontal"))
+                        wheel.add(payload.getInt("delta"))
+                    }
                     "down", "up" -> {
                         check(x == 1.0 && payload.getDouble("y") == 0.0 && payload.getString("button") == "left")
                         check(payload.getString("action") == if (clicks == 0) "down" else "up")
@@ -75,12 +92,19 @@ fun main() {
             } else {
                 val vk = payload.getInt("vk")
                 when (vk) {
+                    65 -> {
+                        check(payload.getBoolean("shift") == letters.isNotEmpty())
+                        letters.add(payload.getString("char"))
+                        return
+                    }
                     67, 86 -> check(payload.getBoolean("ctrl"))
                     9 -> check(payload.getBoolean("alt"))
                     91 -> check(!payload.optBoolean("win"))
                     69 -> {
                         check(payload.getString("char") == "é")
                         check(shortcuts == listOf(67, 86, 9, 91))
+                        check(letters == listOf("A", "a"))
+                        check(wheel == listOf(120, -120))
                         check(clicks == 2 && moves > 0)
                         println("phase $activations")
                         return

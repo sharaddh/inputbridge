@@ -2,6 +2,11 @@
 # Compile the phone's real network code without building an Android package.
 set -eu
 cd "$(dirname "$0")/.."
+mode=${1:-}
+case "$mode" in
+    ""|--hotspot) ;;
+    *) echo "Usage: sh scripts/check_interop.sh [--hotspot]" >&2; exit 2 ;;
+esac
 cache=${GRADLE_USER_HOME:-"$HOME/.gradle"}
 json=${JSON_JAR:-}
 if [ -z "$json" ]; then
@@ -41,4 +46,14 @@ else
         -classpath "$deps" -d "$tmp/classes" "$@"
     classpath="$tmp/classes:$deps"
 fi
-python3 scripts/test_interop.py "$java" -cp "$classpath" InteropPhoneKt
+if [ "$mode" = --hotspot ]; then
+    # An isolated network namespace owns both addresses. No host routes change.
+    unshare -Urn sh -ec '
+        ip link set lo up
+        ip address add 10.254.213.41/24 dev lo
+        ip address add 10.254.213.1/24 dev lo
+        exec python3 scripts/test_interop.py --hotspot "$@"
+    ' sh "$java" -cp "$classpath" InteropPhoneKt
+else
+    python3 scripts/test_interop.py "$java" -cp "$classpath" InteropPhoneKt
+fi
