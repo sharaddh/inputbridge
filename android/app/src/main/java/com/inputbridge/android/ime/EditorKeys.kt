@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 /** Navigation is resolved before text editing so a focused editor cannot eat Alt+Tab. */
 enum class Navigation {
-    BACK, HOME, RECENTS;
+    BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, LEFT, RIGHT, UP, DOWN, SELECT;
 
     companion object {
         fun forKey(payload: JSONObject, editing: Boolean): Navigation? {
@@ -18,9 +18,19 @@ enum class Navigation {
             return when {
                 vk == 9 && (alt || win) && !ctrl -> RECENTS
                 vk == 91 || vk == 92 || vk == 172 || (vk == 68 && win) -> HOME
+                vk == 78 && win && !alt && !ctrl -> NOTIFICATIONS
+                vk == 65 && win && !alt && !ctrl -> QUICK_SETTINGS
                 vk == 27 || vk == 166 -> BACK
-                !editing && vk == 37 && alt && !ctrl -> BACK
-                !editing && vk == 36 -> HOME
+                vk == 37 && alt && !ctrl -> BACK
+                // Never steer focus away from a text editor when the user
+                // is moving the caret, selecting text or inserting a newline.
+                editing || ctrl || alt || win || payload.optBoolean("shift") -> null
+                vk == 36 -> HOME
+                vk == 37 -> LEFT
+                vk == 38 -> UP
+                vk == 39 -> RIGHT
+                vk == 40 -> DOWN
+                vk == 13 -> SELECT
                 else -> null
             }
         }
@@ -35,14 +45,16 @@ internal object EditorKeys {
         val ctrl = payload.optBoolean("ctrl")
         val alt = payload.optBoolean("alt")
         val shift = payload.optBoolean("shift")
-        if (ctrl && !alt) {
-            val command = when (vk) {
-                65 -> android.R.id.selectAll
-                67 -> android.R.id.copy
-                86 -> if (shift) android.R.id.pasteAsPlainText else android.R.id.paste
-                88 -> android.R.id.cut
-                90 -> if (shift) android.R.id.redo else android.R.id.undo
-                89 -> android.R.id.redo
+        if (!alt) {
+            val command = when {
+                ctrl && vk == 65 -> android.R.id.selectAll
+                ctrl && (vk == 67 || vk == 45) -> android.R.id.copy
+                ctrl && vk == 86 -> if (shift) android.R.id.pasteAsPlainText else android.R.id.paste
+                !ctrl && shift && vk == 45 -> android.R.id.paste
+                !ctrl && shift && vk == 46 -> android.R.id.cut
+                ctrl && vk == 88 -> android.R.id.cut
+                ctrl && vk == 90 -> if (shift) android.R.id.redo else android.R.id.undo
+                ctrl && vk == 89 -> android.R.id.redo
                 else -> null
             }
             if (command != null) {

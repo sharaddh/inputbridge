@@ -262,11 +262,25 @@ class InputAccessibilityService : AccessibilityService() {
     fun navigate(action: Navigation, owner: Route) {
         if (!owner.keyboard || route !== owner || BridgeRuntime.status.route !== owner) return
         wakeIfNeeded()
-        global(when (action) {
+        val command = when (action) {
             Navigation.BACK -> GLOBAL_ACTION_BACK
             Navigation.HOME -> GLOBAL_ACTION_HOME
             Navigation.RECENTS -> GLOBAL_ACTION_RECENTS
-        })
+            Navigation.NOTIFICATIONS -> GLOBAL_ACTION_NOTIFICATIONS
+            Navigation.QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
+            else -> {
+                if (Build.VERSION.SDK_INT < 33) return
+                when (action) {
+                    Navigation.LEFT -> GLOBAL_ACTION_DPAD_LEFT
+                    Navigation.RIGHT -> GLOBAL_ACTION_DPAD_RIGHT
+                    Navigation.UP -> GLOBAL_ACTION_DPAD_UP
+                    Navigation.DOWN -> GLOBAL_ACTION_DPAD_DOWN
+                    Navigation.SELECT -> GLOBAL_ACTION_DPAD_CENTER
+                    else -> return
+                }
+            }
+        }
+        global(command)
     }
 
     private fun global(action: Int) {
