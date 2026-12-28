@@ -47,8 +47,20 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == RESULT_OK) {
             try {
                 val qr = QrPayload.parse(result.data?.getStringExtra(QrScanActivity.EXTRA_QR))
-                BridgeRuntime.connect(this, qr)
-                offerNotifications()
+                fun pair() {
+                    BridgeRuntime.connect(this, qr)
+                    offerNotifications()
+                }
+                if (qr.hotspot == null) {
+                    pair()
+                } else {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.hotspot_title)
+                        .setMessage(getString(R.string.hotspot_confirm, qr.host, qr.hotspot, qr.port))
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.hotspot_connect) { _, _ -> pair() }
+                        .show()
+                }
             } catch (error: IllegalArgumentException) {
                 toast(getString(R.string.toast_invalid_qr, error.message.orEmpty()))
             }

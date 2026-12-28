@@ -2,6 +2,9 @@
 <resources>
     <string name="app_name">InputBridge</string>
     <string name="scan_qr">Scan laptop QR</string>
+    <string name="hotspot_title">Use this phone’s hotspot?</string>
+    <string name="hotspot_confirm">Confirm that your computer at %1$s is connected to this phone’s hotspot. InputBridge will verify it using the QR code and wait on %2$s:%3$d.</string>
+    <string name="hotspot_connect">Connect</string>
     <string name="accessibility">Open accessibility settings</string>
     <string name="keyboard">Choose keyboard</string>
     <string name="disconnect">Disconnect</string>
