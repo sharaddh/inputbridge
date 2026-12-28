@@ -59,7 +59,10 @@ class BridgeController:
         if capture_factory is None:
             from inputbridge.input_capture import InputCapture
             capture_factory = InputCapture
-        self.capture = capture_factory(self.toggle, self.emergency, self._status)
+        self.capture = capture_factory(lambda: self.toggle_mode(RoutingMode.PHONE_BOTH),
+                                       self.emergency, self._status)
+        self.capture.on_mode_toggle = self.toggle_mode
+        self.capture.set_available(False)
         self.sm.add_listener(self._emit_mode)
         client.on_state = self._on_connection_state
         client.on_message = self._on_message
@@ -119,6 +122,7 @@ class BridgeController:
 
     def stop(self) -> None:
         self._stop.set()
+        self.capture.set_available(False)
         self.emergency()
         self.capture.stop()
         for thread in (self._worker, self._watchdog):
@@ -131,6 +135,9 @@ class BridgeController:
         if (not self.capture.running or self._stop.is_set()
                 or (self._worker is not None and not self._worker.is_alive())):
             return "Input capture is unavailable. Restart InputBridge."
+        problem = getattr(self.capture, "problem", "")
+        if isinstance(problem, str) and problem:
+            return problem
         if not self.capabilities:
             return "Checking phone setup…"
         if self.capabilities.get("locked") is True:
@@ -201,6 +208,14 @@ class BridgeController:
             else:
                 self._request(self.desired_phone_mode)
 
+    def toggle_mode(self, mode: RoutingMode) -> None:
+        """Repeat a shortcut to return, or choose another device combination."""
+        with self._lock:
+            if (self._pending_mode or self.sm.current) == mode:
+                self._local(RoutingMode.LAPTOP)
+            else:
+                self._request(mode)
+
     def emergency(self) -> None:
         with self._lock:
             active = self.sm.current != RoutingMode.LAPTOP
@@ -212,6 +227,7 @@ class BridgeController:
         with self._lock:
             if state in ("disconnected", "connected"):
                 self._local(RoutingMode.LAPTOP, notify=False)
+                self.capture.set_available(False)
                 self._ack_samples.clear()
                 self._move_times.clear()
                 self._stats["capture_to_send_ms"] = None
@@ -229,6 +245,10 @@ class BridgeController:
                     raise ValueError("Invalid capabilities")
                 if caps != self.capabilities:
                     self.capabilities = caps
+                    self.capture.set_available(
+                        self.client.paired and not self._stop.is_set() and caps.get("locked") is not True
+                        and (caps.get("ime") is True or caps.get("pointerMove") is True)
+                    )
                     self._update_rate()
                     mode = self._pending_mode or self.sm.current
                     if mode in PHONE_MODES and self.unavailable_reason(mode):

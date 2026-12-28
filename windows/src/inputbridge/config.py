@@ -10,7 +10,7 @@ from typing import Any, Dict
 
 from inputbridge.protocol import DEFAULT_PORT, HEARTBEAT_TIMEOUT
 from inputbridge.identity import atomic_write
-from inputbridge.hotkey import validate, normalize
+from inputbridge.hotkey import DEFAULTS as SHORTCUTS, validate, normalize
 
 THEMES = ("system", "light", "dark")
 ACCENTS = ("blue", "teal", "violet", "amber", "slate")
@@ -29,8 +29,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "override_phone": False,
     "default_mode": "PHONE_BOTH",
     "auto_connect": True,
-    "toggle_shortcut_display": "Shift+CapsLock",
-    "emergency_shortcut_display": "Ctrl+Alt+F12",
+    "toggle_shortcut_display": SHORTCUTS["toggle"],
+    "emergency_shortcut_display": SHORTCUTS["emergency"],
     "notifications": True,
     "phone_name": "Android phone",
     "theme": "system",
@@ -137,6 +137,11 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("toggle_shortcut_display", "emergency_shortcut_display"):
         value = str(result.get(key) or "").split(" / ")[0].split(" (")[0].strip()
         result[key] = normalize(value)
+    # Linux may consume Ctrl+Alt+F12 to switch virtual terminals before a
+    # client sees it. Migrate the original Windows-derived default on Linux.
+    if (sys.platform.startswith("linux") and result["emergency_shortcut_display"] == "Ctrl+Alt+F12"
+            and result["toggle_shortcut_display"] != SHORTCUTS["emergency"]):
+        result["emergency_shortcut_display"] = SHORTCUTS["emergency"]
     if validate(result["toggle_shortcut_display"], result["emergency_shortcut_display"]):
         result["toggle_shortcut_display"] = DEFAULT_CONFIG["toggle_shortcut_display"]
         result["emergency_shortcut_display"] = DEFAULT_CONFIG["emergency_shortcut_display"]

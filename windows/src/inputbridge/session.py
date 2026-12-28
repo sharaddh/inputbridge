@@ -20,6 +20,7 @@ class DesktopSession:
         self._storage = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pairing")
         self._deleting: Future | None = None
         self._renew = False
+        self._renew_hotspot = ""
         self.warning = ""
         self.unreadable = False
         self.addresses = local_addresses()
@@ -58,16 +59,20 @@ class DesktopSession:
         if self._wanted:
             self.listen()
 
-    def listen(self) -> None:
+    def listen(self, hotspot: str = "") -> None:
         if self.unreadable or self.busy or self.server.connected:
             return
         self._wanted = True
         if not self.server.host:
             self.report("Connect to Wi-Fi or a phone hotspot to start pairing.")
             return
+        if self.server.hotspot != hotspot:
+            self.server.stop()
+            if not self.server.enrolled:
+                self.server.rotate()
         if not self.server.enrolled and not self.server.qr_remaining:
             self.server.rotate()
-        if not self.server.start():
+        if not self.server.start(hotspot):
             self._wanted = False
 
     def disconnect(self) -> None:
@@ -82,13 +87,14 @@ class DesktopSession:
             return
         self._wanted = False
         # revoke() serializes with approval, including its queued storage write.
+        self._renew_hotspot = self.server.hotspot if renew else ""
         if self.server.revoke() or self.unreadable:
             self._renew = renew
             # Serializing storage operations prevents a slow enrollment write
             # from resurrecting a pairing after the user revoked it.
             self._deleting = self._storage.submit(self.store.clear)
         elif renew:
-            self.listen()
+            self.listen(self._renew_hotspot)
         else:
             self.report("Pairing cancelled.")
 
@@ -110,7 +116,7 @@ class DesktopSession:
         if self.warning:
             self.report(self.warning)
         if self._renew:
-            self.listen()
+            self.listen(self._renew_hotspot)
         return True
 
     def networks(self, addresses: list[str], selected: str = "") -> None:

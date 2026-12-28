@@ -10,14 +10,14 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 if __name__ == "__main__" and __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inputbridge.config import load_config, normalize_config, save_config
 from inputbridge.controller import BridgeController, PHONE_MODES
-from inputbridge.net_server import local_addresses
+from inputbridge.net_server import hotspot_gateway, is_lan_address, local_addresses
 from inputbridge.routing_state import RoutingMode
 from inputbridge.session import DesktopSession
 from inputbridge.ui.diagnostics import DiagnosticsView, MAX_LOG_LINES
@@ -54,8 +54,8 @@ class InputBridgeApp:
             from inputbridge.tray import TrayIcon
             self.tray = TrayIcon(lambda cmd: self._updates.put(("tray", cmd)), self._log)
         else:
-            from inputbridge.linux_capture import LinuxCapture
-            capture_factory = partial(LinuxCapture, self.root)
+            from inputbridge.linux_native import linux_factory
+            capture_factory = partial(linux_factory, self.root)
         self.controller = BridgeController(
             self.server, capture_factory=capture_factory, on_status=self._log,
             on_mode=lambda mode: self._updates.put(("mode", mode)),
@@ -67,9 +67,10 @@ class InputBridgeApp:
         self._resize_timer = None
 
     def _build_ui(self) -> None:
-        body = ttk.Frame(self.root, padding=(18, 14, 18, 10))
+        self._short_window = False
+        body = self.body = ttk.Frame(self.root, padding=(18, 14, 18, 10))
         body.pack(fill=tk.BOTH, expand=True)
-        header = ttk.Frame(body)
+        header = self.header = ttk.Frame(body)
         header.pack(fill=tk.X)
         self.mark = tk.Canvas(header, width=36, height=36, bd=0, highlightthickness=0)
         self.mark.pack(side=tk.LEFT, padx=(0, 10))
@@ -80,12 +81,14 @@ class InputBridgeApp:
         self.notebook = ttk.Notebook(body)
         self.notebook.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
         actions = {
+            "focused_capture": bool(getattr(self.controller.capture, "focused_only", False)),
             "set_mode": self.controller.set_mode,
             "toggle": self.controller.toggle,
             "emergency": self.controller.emergency,
             "new_qr": lambda: self._forget(True),
             "listen": self.session.listen,
             "refresh": self._check_network,
+            "hotspot": self._choose_hotspot,
             "network": lambda addr: self.session.networks(self.session.addresses, addr),
             "disconnect": self._disconnect,
             "shortcuts": lambda: self._open_settings("Shortcuts"),
@@ -102,11 +105,14 @@ class InputBridgeApp:
             self.notebook.add(page, text=name)
         self.diagnostics.set_enabled(self.cfg["diagnostics_enabled"])
         footer = ttk.Frame(body)
-        footer.pack(fill=tk.X, pady=(9, 0))
+        # A tiling compositor can give Tk less than its requested minimum.
+        # Reserve space for recovery before giving the notebook its share.
+        footer.pack(side=tk.BOTTOM, before=self.notebook, fill=tk.X, pady=(9, 0))
         self.feedback = ttk.Label(footer, style="Muted.TLabel", anchor=tk.W, width=1)
         self.feedback.pack(side=tk.LEFT, expand=True, fill=tk.X)
-        ttk.Button(footer, text="Return input here", style="Danger.TButton",
-                   command=self.controller.emergency).pack(side=tk.RIGHT, padx=(10, 0))
+        self.return_button = ttk.Button(footer, text="Return input here", style="Danger.TButton",
+                                        command=self.controller.emergency)
+        self.return_button.pack(side=tk.RIGHT, padx=(10, 0))
         footer.bind("<Configure>", lambda event: self.feedback.configure(wraplength=max(160, event.width - 200)))
 
     def _draw_mark(self, palette) -> None:
@@ -116,7 +122,18 @@ class InputBridgeApp:
         self.mark.create_polygon(10, 8, 28, 18, 20, 20, 16, 28, fill=palette.accent_on)
 
     def _resized(self, event) -> None:
-        if event.widget is self.root and self.tray:
+        if event.widget is not self.root:
+            return
+        short = event.height < 420
+        if short != self._short_window:
+            self._short_window = short
+            if short:
+                self.header.pack_forget()
+                self.body.configure(padding=(10, 0, 10, 6))
+            else:
+                self.header.pack(fill=tk.X, before=self.notebook)
+                self.body.configure(padding=(18, 14, 18, 10))
+        if self.tray:
             if self._resize_timer is not None:
                 self.root.after_cancel(self._resize_timer)
             self._resize_timer = self.root.after(100, self.controller.capture.refresh_screen)
@@ -158,6 +175,8 @@ class InputBridgeApp:
         server, ctrl = self.server, self.controller
         if server.connected:
             text, color = "Connected", self.theme.palette.success
+        elif server.hotspot:
+            text, color = "Phone hotspot", self.theme.palette.accent
         elif server.listening:
             text, color = ("Waiting for phone" if server.enrolled else "Ready to pair"), self.theme.palette.accent
         else:
@@ -166,7 +185,7 @@ class InputBridgeApp:
         self.home.render(self.session, ctrl.sm.current, self.cfg, ctrl.capabilities,
                          {mode: ctrl.unavailable_reason(mode) for mode in PHONE_MODES})
         self.diagnostics.set_status(server.connected, server.enrolled, server.port, self.cfg["device_name"],
-                                    server.listening, server.host)
+                                    server.listening, server.host, server.hotspot)
         self.diagnostics.set_metrics(ctrl.metrics())
         if self.tray and not self.tray.running and self.root.state() == "withdrawn":
             self.root.deiconify()
@@ -199,6 +218,35 @@ class InputBridgeApp:
     def _disconnect(self) -> None:
         self.controller.emergency()
         self.session.disconnect()
+        self._refresh()
+
+    def _choose_hotspot(self) -> None:
+        server = self.server
+        if self.session.busy or server.connected or self.session.unreadable or not server.host:
+            return
+        if server.hotspot:
+            self.session.listen()
+            self._refresh()
+            return
+        host = server.host
+        phone = simpledialog.askstring(
+            "Phone hotspot",
+            "Use this only when your Android phone provides the Wi-Fi.\n"
+            f"This computer ({host}) will connect to the phone on TCP {server.port}.\n\n"
+            "Confirm the hotspot address (your Wi-Fi gateway).",
+            initialvalue=hotspot_gateway(host), parent=self.root,
+        )
+        if phone is None:
+            return
+        phone = phone.strip()
+        if host != server.host or server.connected:
+            self._log("The connection changed. Check the new address and try again.")
+            return
+        if not is_lan_address(phone) or phone == host or server.port < 1024:
+            messagebox.showerror("Check hotspot details",
+                "Use the phone’s private IPv4 address and an InputBridge port above 1023.", parent=self.root)
+            return
+        self.session.listen(phone)
         self._refresh()
 
     def _forget(self, renew: bool) -> None:
