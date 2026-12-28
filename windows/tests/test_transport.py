@@ -7,14 +7,14 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from cryptography.hazmat.primitives.serialization import Encoding
 
 from inputbridge.capture import Capture
 from inputbridge.controller import BridgeController
 from inputbridge.identity import Identity, PairingStore
-from inputbridge.net_server import BridgeServer, is_lan_address
+from inputbridge.net_server import BridgeServer, hotspot_gateway, is_lan_address
 from inputbridge.protocol import (
     MAX_MESSAGE_BYTES, ProtocolError, decode_line, encode_line, enrolled_credential,
     make_message, verify,
@@ -236,6 +236,52 @@ class TestTransport(unittest.TestCase):
         self.assertEqual(ctrl.capture.routing(), (False, False))
         self.assertFalse(ctrl.capture._process_key(66, True, text="b"))
         self.assertTrue(self.server.listening)
+
+
+class TestHotspot(unittest.TestCase):
+    def test_hotspot_code_fits_and_preserves_both_network_addresses(self):
+        payload = Identity.create().qr_payload("192.168.200.201", 65535, SECRET, "192.168.200.100")
+        self.assertEqual(set(payload), {"v", "h", "k"})
+        binary = base64.urlsafe_b64decode(payload["h"] + "==")
+        self.assertEqual(binary, bytes((192, 168, 200, 201, 192, 168, 200, 100, 255, 255)))
+        self.assertEqual(len(make_matrix(payload)), 37)
+
+    def test_invalid_targets_cannot_trigger_a_dial(self):
+        server = BridgeServer(host="10.10.1.100", token_hex=SECRET.hex())
+        self.addCleanup(server.stop)
+        with patch("inputbridge.net_server.socket.create_connection") as dial:
+            for target in ("10.10.1.100", "8.8.8.8", "0.0.0.0", "127.0.0.1", "localhost", "bad ip"):
+                self.assertFalse(server.start(target))
+            server.port = 443
+            self.assertFalse(server.start("10.10.1.1"))
+            dial.assert_not_called()
+        self.assertFalse(server.listening)
+        self.assertIsNone(server.qr_payload())
+        self.assertEqual(hotspot_gateway("127.0.0.1"), "")
+
+    def test_hotspot_is_cancelled_on_rotation_and_does_not_accept_inbound(self):
+        server = BridgeServer(host="10.10.1.100", port=27123, token_hex=SECRET.hex())
+        self.addCleanup(server.stop)
+        control = MagicMock()
+        control.getsockname.return_value = ("10.10.1.100", 27123)
+        started = threading.Event()
+
+        def unavailable(*args, **kwargs):
+            started.set()
+            raise TimeoutError
+
+        with patch("inputbridge.net_server.socket.socket", return_value=control), \
+                patch("inputbridge.net_server.socket.create_connection", side_effect=unavailable) as dial:
+            self.assertTrue(server.start("10.10.1.1"))
+            self.assertTrue(started.wait(1))
+            self.assertIn("h", server.qr_payload())
+            thread = server._thread
+            server.rotate()
+            self.assertFalse(thread.is_alive())
+            control.listen.assert_not_called()
+            dial.assert_called_once_with(("10.10.1.1", 27123), timeout=1, source_address=("10.10.1.100", 0))
+            self.assertFalse(server.listening)
+            self.assertEqual(server.hotspot, "")
 
 
 class TestFraming(unittest.TestCase):

@@ -52,6 +52,8 @@ class BridgeServer:
         self._expires = time.monotonic() + QR_LIFETIME
         self._lock = threading.RLock()
         self._listener: socket.socket | None = None
+        self.hotspot = ""
+        self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self._link: Link | None = None
         self._candidates: set[Link] = set()
@@ -81,7 +83,7 @@ class BridgeServer:
     def qr_payload(self) -> dict | None:
         with self._lock:
             if self.listening and self.qr_remaining:
-                return self.identity.qr_payload(self.host, self.port, self._token)
+                return self.identity.qr_payload(self.host, self.port, self._token, self.hotspot)
             return None
 
     def rotate(self) -> None:
@@ -91,13 +93,17 @@ class BridgeServer:
         """Return whether an enrollment completed before the listener closed."""
         return self._stop(graceful=True, replacement=b"")
 
-    def start(self) -> bool:
+    def start(self, hotspot: str = "") -> bool:
         with self._lock:
-            return self._start()
+            return self._start(hotspot)
 
-    def _start(self) -> bool:
+    def _start(self, hotspot: str) -> bool:
         if self.listening:
-            return True
+            return self.hotspot == hotspot
+        if hotspot and (not is_lan_address(hotspot) or not is_lan_address(self.host)
+                        or hotspot == self.host or not 1024 <= self.port <= 65535):
+            self._status("Check the phone’s hotspot address and choose a port above 1023.")
+            return False
         if not self.enrolled and not self.qr_remaining:
             self._status("Create a new QR to pair a phone.")
             return False
@@ -112,17 +118,25 @@ class BridgeServer:
                 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind((self.host, self.port))
             self.port = server.getsockname()[1]
-            server.listen(4)
-            server.settimeout(0.25)
+            if not hotspot:
+                server.listen(4)
+                server.settimeout(0.25)
         except OSError:
             server.close()
             self._status("Cannot listen on this address. Check Wi-Fi and close other InputBridge windows.")
             return False
         self._listener = server
-        self._thread = threading.Thread(target=self._accept, args=(server,), name="bridge-server", daemon=True)
+        self.hotspot = hotspot
+        self._cancel = threading.Event()
+        if hotspot:
+            self._thread = threading.Thread(target=self._dial_hotspot,
+                args=(server, self.host, hotspot, self.port, self._cancel), name="bridge-hotspot", daemon=True)
+        else:
+            self._thread = threading.Thread(target=self._accept, args=(server,), name="bridge-server", daemon=True)
         self._thread.start()
         self._state("listening")
-        self._status(f"Listening on {self.host}:{self.port}")
+        self._status(f"Connecting to the phone hotspot at {hotspot}:{self.port}" if hotspot
+                     else f"Listening on {self.host}:{self.port}")
         return True
 
     def stop(self) -> None:
@@ -136,6 +150,8 @@ class BridgeServer:
             if expected is not None and self._listener is not expected:
                 return False
             server, self._listener = self._listener, None
+            self._cancel.set()
+            self.hotspot = ""
             thread, self._thread = self._thread, None
             link, self._link = self._link, None
             enrolled = self.enrolled
@@ -173,6 +189,50 @@ class BridgeServer:
     def disconnect(self) -> None:
         self._stop(graceful=True)
 
+    def _peer(self, server: socket.socket, raw: socket.socket) -> Link | None:
+        with self._lock:
+            if self._listener is not server or self.connected or len(self._candidates) >= 4:
+                raw.close()
+                return None
+            try:
+                raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                tls = self._context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
+                link = Link(tls)
+            except OSError:
+                raw.close()
+                return None
+            self._candidates.add(link)
+            return link
+
+    def _dial_hotspot(self, server: socket.socket, host: str, phone: str, port: int, cancel: threading.Event) -> None:
+        # The user explicitly selected this phone. Never try other peers or
+        # change source interfaces. The desktop remains the TLS server.
+        reconnect_until = time.monotonic() + 90
+        try:
+            while not cancel.is_set():
+                with self._lock:
+                    if self._listener is not server:
+                        return
+                    if self.enrolled and time.monotonic() >= reconnect_until:
+                        self._status("Hotspot reconnect timed out. Choose Phone hotspot to try again.")
+                        break
+                    if not self.enrolled and not self.qr_remaining:
+                        self._status("Hotspot QR expired. Choose Phone hotspot to create a new one.")
+                        break
+                try:
+                    raw = socket.create_connection((phone, port), timeout=1, source_address=(host, 0))
+                except OSError:
+                    if cancel.wait(1.5):
+                        return
+                    continue
+                link = self._peer(server, raw)
+                if link is not None and self._handle(server, link):
+                    reconnect_until = time.monotonic() + 90
+                if cancel.wait(1):
+                    break
+        finally:
+            self._stop(expected=server)
+
     def _accept(self, server: socket.socket) -> None:
         try:
             while True:
@@ -191,19 +251,9 @@ class BridgeServer:
                 if (not is_lan_address(address[0]) and address[0] != "127.0.0.1") or self.connected:
                     raw.close()
                     continue
-                with self._lock:
-                    if self._listener is not server or self.connected or len(self._candidates) >= 4:
-                        raw.close()
-                        continue
-                    try:
-                        raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        tls = self._context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
-                        link = Link(tls)
-                    except OSError:
-                        raw.close()
-                        continue
-                    self._candidates.add(link)
-                threading.Thread(target=self._handle, args=(server, link), name="bridge-peer", daemon=True).start()
+                link = self._peer(server, raw)
+                if link is not None:
+                    threading.Thread(target=self._handle, args=(server, link), name="bridge-peer", daemon=True).start()
         except OSError:
             if self._listener is server:
                 self._status("Listener stopped. Check the network and reconnect.")
@@ -245,9 +295,11 @@ class BridgeServer:
             self._status("Phone authenticated. Input stays on this laptop until you switch.")
             return key
 
-    def _handle(self, server: socket.socket, link: Link) -> None:
+    def _handle(self, server: socket.socket, link: Link) -> bool:
+        authenticated = False
         try:
             key = self._authenticate(server, link)
+            authenticated = True
             link.serve(key, lambda obj: self._dispatch(link, obj), lambda: self.timeout, lambda: self.device_name)
         except (EOFError, OSError, ValueError, RecursionError) as exc:
             if link is self._link:
@@ -265,7 +317,9 @@ class BridgeServer:
                 if self._link is link:
                     self._link = None
                     self._state("disconnected")
-                    self._status("Phone disconnected. Listening for reconnection.")
+                    self._status("Phone disconnected. Reconnecting to the hotspot." if self.hotspot
+                                 else "Phone disconnected. Listening for reconnection.")
+        return authenticated
 
     def _dispatch(self, link: Link, obj: dict) -> None:
         with self._lock:
@@ -326,3 +380,44 @@ def local_addresses() -> list[str]:
 
 def local_ip() -> str:
     return next(iter(local_addresses()), "")
+
+
+def hotspot_gateway(host: str) -> str:
+    """Suggest the selected adapter's gateway. The user confirms before dialing."""
+    if not is_lan_address(host):
+        return ""
+    try:
+        if sys.platform.startswith("linux"):
+            import fcntl
+            import struct
+            with open("/proc/net/route", encoding="ascii") as routes, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                for line in routes:
+                    row = line.split()
+                    if len(row) < 4 or row[1] != "00000000" or int(row[3], 16) & 3 != 3:
+                        continue
+                    try:
+                        info = fcntl.ioctl(sock.fileno(), 0x8915, struct.pack("256s", row[0].encode()[:15]))
+                    except OSError:
+                        continue
+                    if socket.inet_ntoa(info[20:24]) != host:
+                        continue
+                    gateway = socket.inet_ntoa(int(row[2], 16).to_bytes(4, sys.byteorder))
+                    if gateway != host and is_lan_address(gateway):
+                        return gateway
+        elif sys.platform == "win32":
+            import ctypes
+            # GetBestRoute only reads the routing table. MIB_IPFORWARDROW
+            # consists of 14 DWORDs with dwForwardNextHop at index 3.
+            row = (ctypes.c_uint32 * 14)()
+            best = ctypes.WinDLL("iphlpapi").GetBestRoute
+            best.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+            best.restype = ctypes.c_uint32
+            dest = int.from_bytes(socket.inet_aton("192.0.2.1"), sys.byteorder)
+            source = int.from_bytes(socket.inet_aton(host), sys.byteorder)
+            if best(dest, source, row) == 0:
+                gateway = socket.inet_ntoa(row[3].to_bytes(4, sys.byteorder))
+                if gateway != host and is_lan_address(gateway):
+                    return gateway
+    except (OSError, AttributeError, ValueError, OverflowError):
+        pass
+    return ""

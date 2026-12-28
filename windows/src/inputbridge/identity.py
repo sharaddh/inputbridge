@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import datetime as dt
+import ipaddress
 import os
 import secrets
 import ssl
@@ -48,15 +49,20 @@ class Identity:
     def pin(self) -> bytes:
         return self.certificate.fingerprint(hashes.SHA256())
 
-    def qr_payload(self, host: str, port: int, secret: bytes) -> dict:
+    def qr_payload(self, host: str, port: int, secret: bytes, hotspot: str = "") -> dict:
         # At most 106 bytes, including a 15-character IPv4 address and 5-digit port.
         if len(secret) != 16:
             raise ValueError("Only a fresh pairing code can be displayed")
-        return {
+        payload = {
             "v": QR_VERSION,
-            "a": f"{host}:{port}",
             "k": base64.urlsafe_b64encode(self.pin + secret).decode("ascii"),
         }
+        if hotspot:
+            addresses = ipaddress.IPv4Address(host).packed + ipaddress.IPv4Address(hotspot).packed
+            payload["h"] = base64.urlsafe_b64encode(addresses + port.to_bytes(2, "big")).rstrip(b"=").decode("ascii")
+        else:
+            payload["a"] = f"{host}:{port}"
+        return payload
 
     def _pem(self, password: bytes | None = None) -> bytes:
         encryption = (serialization.BestAvailableEncryption(password) if password
