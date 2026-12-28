@@ -4,7 +4,14 @@ The desktop accepts one Android client over TCP with pinned TLS 1.2 or 1.3. The 
 
 ## Pair and reconnect
 
-The QR has three fields. `v` is the integer 3, `a` is a private or link-local IPv4 address and port, and `k` is the URL-safe Base64 encoding of the 32-byte DER certificate fingerprint followed by 16 fresh secret bytes. The desktop uses SHA-256 for the fingerprint. A QR expires after five minutes or its first successful enrollment.
+The QR has three fields. `v` is the integer 3. `k` is the URL-safe Base64 encoding of the 32-byte DER certificate fingerprint followed by 16 fresh secret bytes. The desktop uses SHA-256 for the fingerprint. A QR expires after five minutes or its first successful enrollment.
+
+Exactly one address field identifies the TCP connection direction.
+
+- `a` contains the desktop’s private or link-local IPv4 address and port as text. Android opens TCP to the desktop.
+- `h` is available from 0.4.1. It contains 10 bytes in network byte order, encoded in 14 unpadded URL-safe Base64 characters. The first four bytes identify the desktop, the next four identify the phone and the last two hold the port. The addresses must be distinct local IPv4 addresses and the port must be at least 1024. The desktop connects to the indicated phone while Android waits for that desktop address on the named hotspot interface.
+
+The TCP direction does not change the TLS roles or the following exchange.
 
 1. Android checks the certificate dates and fingerprint during the TLS handshake.
 2. The desktop sends [hello](messages/hello.example.json) with a fresh 32-character lowercase hexadecimal `sessionId`, sequence 1 and a payload declaring protocol 3.
