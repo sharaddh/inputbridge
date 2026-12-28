@@ -1,6 +1,7 @@
 """One-file Windows or Linux distribution. Run with PyInstaller on the target OS."""
 import platform
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -45,12 +46,19 @@ if windows:
 analysis = Analysis(
     [str(src / "inputbridge" / "app.py")],
     pathex=[str(src)],
-    excludes=["inputbridge.linux_capture"] if windows else ["inputbridge.input_capture", "inputbridge.tray"],
+    excludes=["inputbridge.linux_capture", "inputbridge.linux_native", "inputbridge.linux_shortcuts"]
+    if windows else ["inputbridge.input_capture", "inputbridge.tray"],
 )
 if not windows:
     # Prefer the system's libgcc runtime. Bundling the build host's version can
     # require a much newer glibc than either Python or the cryptography wheel.
     analysis.binaries = [item for item in analysis.binaries if item[0] != "libgcc_s.so.1"]
+    subprocess.run(["make", "-C", str(root / "linux" / "native"), "all"], check=True)
+    # Keep these executable, but use the host's display libraries. A missing
+    # Wayland library should never affect an X11 session (or vice versa).
+    for backend in ("x11", "wayland"):
+        helper = root / "linux" / "build" / "native" / ("inputbridge-" + backend)
+        analysis.binaries.append(("native/" + helper.name, str(helper), "BINARY"))
 
 exe = EXE(
     PYZ(analysis.pure),

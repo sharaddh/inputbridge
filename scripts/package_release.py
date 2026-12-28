@@ -16,6 +16,25 @@ def checksum(path: Path) -> str:
         return f"{hashlib.file_digest(handle, 'sha256').hexdigest()}  {path.name}\n"
 
 
+def verify_apps(apk: Path, linux: Path, windows: Path) -> None:
+    """Catch incomplete copies before publishing a fresh manifest for them."""
+    with linux.open("rb") as handle:
+        if handle.read(6) != b"\x7fELF\x02\x01":
+            raise SystemExit(f"Missing Linux executable header in {linux}")
+    with windows.open("rb") as handle:
+        header = handle.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise SystemExit(f"Missing Windows executable header in {windows}")
+        handle.seek(int.from_bytes(header[60:], "little"))
+        if handle.read(6) != b"PE\0\0\x64\x86":
+            raise SystemExit(f"Missing Windows x64 PE header in {windows}")
+    if not zipfile.is_zipfile(apk):
+        raise SystemExit(f"Invalid APK in {apk}")
+    with zipfile.ZipFile(apk) as package:
+        if "AndroidManifest.xml" not in package.namelist() or package.testzip():
+            raise SystemExit(f"Incomplete APK in {apk}")
+
+
 def main() -> None:
     gradle = (ROOT / "android/app/build.gradle.kts").read_text(encoding="utf-8")
     version = re.search(r'versionName\s*=\s*"(\d+\.\d+\.\d+)"', gradle).group(1)
@@ -39,6 +58,7 @@ def main() -> None:
     for file in apps + docs:
         if file.is_symlink() or not file.is_file() or file.stat().st_size == 0:
             raise SystemExit(f"Expected a regular, non-empty file at {file}")
+    verify_apps(*apps)
     manifest.write_text("".join(map(checksum, apps)), encoding="ascii", newline="\n")
 
     archive = folder / f"{prefix}-All.zip"
